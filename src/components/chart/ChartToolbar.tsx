@@ -26,6 +26,8 @@ export function ChartToolbar() {
   const displayName = useMarketStore((s) => s.displayName);
   const timeframe = useMarketStore((s) => s.timeframe);
   const connStatus = useMarketStore((s) => s.connStatus);
+  const streamProvider = useMarketStore((s) => s.streamProvider);
+  const streamMessage = useMarketStore((s) => s.streamMessage);
   const lastPrice = useMarketStore((s) => s.lastPrice);
   const priceChange24hPct = useMarketStore((s) => s.priceChange24hPct);
   const setMarket = useMarketStore((s) => s.setMarket);
@@ -237,7 +239,11 @@ export function ChartToolbar() {
             )}
           </button>
 
-          <ConnectionIndicator status={connStatus} />
+          <ConnectionIndicator
+            status={connStatus}
+            provider={streamProvider}
+            message={streamMessage}
+          />
         </div>
       </header>
 

@@ -35,3 +35,9 @@ export const PERSONA_PRESETS: PersonaPreset[] = [
 export const DEFAULT_PERSONA_ID = 'structure';
 
 export const ANALYZE_PROMPT = '请分析当前盘面：给出趋势结构、关键支撑阻力位，并在图上标注出来。';
+
+export const REVIEW_DRAWINGS_PROMPT =
+  '请点评我在图表上手动绘制的线条/区间（见 User Hand-Drawn Overlays，包含趋势线最新投影价与关键锚点）：评估这些价位或趋势线是否贴合摆动高低点结构、量价信号及当前启用的交易体系规则，指出潜在有效点与误区。';
+
+export const MTF_DIAGNOSE_PROMPT =
+  '请结合 MULTI-TIMEFRAME RESONANCE DIGEST 对当前标的做多周期联合结构诊断：对比大周期方向、中周期结构与小周期入场时机，判断是否存在多周期共振或周期背离，并给出对应的操作策略与风控建议。';

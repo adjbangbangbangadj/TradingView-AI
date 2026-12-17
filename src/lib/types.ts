@@ -3,6 +3,7 @@ export type MarketType = (typeof MARKETS)[number];
 
 export const PROVIDERS = [
   'binance',
+  'okx',
   'yahoo',
   'finnhub',
   'alpaca',
@@ -44,7 +45,14 @@ export interface Candle {
   volume: number;
 }
 
-export type ConnStatus = 'connecting' | 'live' | 'polling' | 'delayed' | 'reconnecting' | 'offline';
+export type ConnStatus =
+  | 'connecting'
+  | 'live'
+  | 'polling'
+  | 'delayed'
+  | 'market_closed'
+  | 'reconnecting'
+  | 'offline';
 
 export function isMarket(v: unknown): v is MarketType {
   return typeof v === 'string' && (MARKETS as readonly string[]).includes(v);

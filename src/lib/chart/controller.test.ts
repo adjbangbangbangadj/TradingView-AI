@@ -35,6 +35,7 @@ function makeChart(closes = [100, 101, 102, 103]) {
       overlays.push({ ...o, id, groupId: o.groupId ?? '' });
       return id;
     }),
+    overrideOverlay: vi.fn(() => true),
     removeOverlay: vi.fn((f?: Record<string, unknown>) => {
       overlays = overlays.filter((o) => !matches(f, o as unknown as Record<string, unknown>));
       return true;

@@ -3,10 +3,15 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Database, Eye, EyeOff, Loader2, Wifi, X, XCircle, Zap } from 'lucide-react';
 import { testMarketDataSource, type DataSourceTestResult } from '@/lib/market/client';
-import { useDataSourceStore, type UsStockProviderId } from '@/lib/store/dataSourceStore';
+import {
+  useDataSourceStore,
+  type CryptoProviderId,
+  type UsStockProviderId,
+} from '@/lib/store/dataSourceStore';
 import type { MarketType, ProviderId } from '@/lib/types';
 
 export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const cryptoProvider = useDataSourceStore((s) => s.cryptoProvider);
   const usStockProvider = useDataSourceStore((s) => s.usStockProvider);
   const finnhubApiKey = useDataSourceStore((s) => s.finnhubApiKey);
   const alpacaApiKey = useDataSourceStore((s) => s.alpacaApiKey);
@@ -14,10 +19,13 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   const polygonApiKey = useDataSourceStore((s) => s.polygonApiKey);
   const cnAShareProvider = useDataSourceStore((s) => s.cnAShareProvider);
   const customBridgeUrl = useDataSourceStore((s) => s.customBridgeUrl);
+  const customBridgeStreamUrl = useDataSourceStore((s) => s.customBridgeStreamUrl);
   const customBridgeKey = useDataSourceStore((s) => s.customBridgeKey);
+  const setCryptoConfig = useDataSourceStore((s) => s.setCryptoConfig);
   const setUsStockConfig = useDataSourceStore((s) => s.setUsStockConfig);
   const setCnAShareConfig = useDataSourceStore((s) => s.setCnAShareConfig);
 
+  const [cryptoProv, setCryptoProv] = useState<CryptoProviderId>(cryptoProvider);
   const [usProv, setUsProv] = useState<UsStockProviderId>(usStockProvider);
   const [finnKey, setFinnKey] = useState(finnhubApiKey);
   const [alpKey, setAlpKey] = useState(alpacaApiKey);
@@ -25,6 +33,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   const [polyKey, setPolyKey] = useState(polygonApiKey);
   const [cnProv, setCnProv] = useState<'eastmoney' | 'custom_http'>(cnAShareProvider);
   const [bridgeUrl, setBridgeUrl] = useState(customBridgeUrl);
+  const [bridgeStreamUrl, setBridgeStreamUrl] = useState(customBridgeStreamUrl);
   const [bridgeKey, setBridgeKey] = useState(customBridgeKey);
   const [showKey, setShowKey] = useState(false);
 
@@ -34,6 +43,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
 
   useEffect(() => {
     if (!open) return;
+    setCryptoProv(cryptoProvider);
     setUsProv(usStockProvider);
     setFinnKey(finnhubApiKey);
     setAlpKey(alpacaApiKey);
@@ -41,11 +51,13 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
     setPolyKey(polygonApiKey);
     setCnProv(cnAShareProvider);
     setBridgeUrl(customBridgeUrl);
+    setBridgeStreamUrl(customBridgeStreamUrl);
     setBridgeKey(customBridgeKey);
     setTestResults({});
     setSavedNotice(false);
   }, [
     open,
+    cryptoProvider,
     usStockProvider,
     finnhubApiKey,
     alpacaApiKey,
@@ -53,6 +65,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
     polygonApiKey,
     cnAShareProvider,
     customBridgeUrl,
+    customBridgeStreamUrl,
     customBridgeKey,
   ]);
 
@@ -84,6 +97,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   };
 
   const handleSave = () => {
+    setCryptoConfig(cryptoProv);
     setUsStockConfig({
       provider: usProv,
       finnhubApiKey: finnKey,
@@ -91,7 +105,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
       alpacaApiSecret: alpSecret,
       polygonApiKey: polyKey,
     });
-    setCnAShareConfig(cnProv, bridgeUrl, bridgeKey);
+    setCnAShareConfig(cnProv, bridgeUrl, bridgeKey, bridgeStreamUrl);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 1600);
   };
@@ -399,7 +413,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
             {cnProv === 'custom_http' && (
               <div className="mt-3 space-y-2.5">
                 <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-300">桥接 Endpoint URL</span>
+                  <span className="mb-1 block text-[11px] text-slate-300">历史 K 线 Endpoint URL</span>
                   <input
                     type="url"
                     value={bridgeUrl}
@@ -407,6 +421,19 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                     data-testid="custom-bridge-url-input"
                     placeholder="http://127.0.0.1:8000/klines"
                     className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-300">
+                    可选实时推流 SSE URL <span className="text-slate-500">（留空则 3s 轮询）</span>
+                  </span>
+                  <input
+                    type="url"
+                    value={bridgeStreamUrl}
+                    onChange={(e) => setBridgeStreamUrl(e.target.value)}
+                    data-testid="custom-bridge-stream-url-input"
+                    placeholder="http://127.0.0.1:8000/stream"
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
                   />
                 </label>
                 <label className="block">
@@ -428,10 +455,66 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
             {renderResult('cn')}
           </section>
 
-          {/* Crypto info */}
-          <section className="rounded-lg border border-slate-800/70 bg-[#0e131f]/60 px-3.5 py-2.5 text-xs text-slate-400">
-            <span className="font-semibold text-slate-200">加密货币（Crypto）</span>：默认使用 Binance 公共接口（
-            <code className="text-slate-300">data-api.binance.vision</code> + WS 实时流 / 5s 轮询自动降级）。
+          {/* Crypto Primary / Failover */}
+          <section className="rounded-lg border border-slate-800 bg-[#0e131f] p-3.5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-100">
+                加密货币服务端 WS 推流（5s 自动故障转移）
+              </span>
+              <button
+                type="button"
+                disabled={testingKey !== null}
+                onClick={() =>
+                  void runTest('crypto', {
+                    market: 'crypto',
+                    provider: cryptoProv,
+                    symbol: 'BTCUSDT',
+                  })
+                }
+                data-testid="test-ds-crypto"
+                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 disabled:opacity-50"
+              >
+                {testingKey === 'crypto' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Wifi className="h-3 w-3" />
+                )}
+                测试数据源 (BTCUSDT)
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setCryptoProv('binance')}
+                data-testid="ds-crypto-binance"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  cryptoProv === 'binance'
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-1 font-semibold">
+                  Binance 主源 <Zap className="h-3 w-3 text-emerald-400" />
+                </div>
+                <div className="text-[10px] opacity-75">5s 异常自动切 OKX WS</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCryptoProv('okx')}
+                data-testid="ds-crypto-okx"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  cryptoProv === 'okx'
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-1 font-semibold">
+                  OKX 主源 <Zap className="h-3 w-3 text-emerald-400" />
+                </div>
+                <div className="text-[10px] opacity-75">BTC-USDT 映射 · 备源 Binance</div>
+              </button>
+            </div>
+            {renderResult('crypto')}
           </section>
         </div>
 

@@ -1,5 +1,10 @@
 import { registerOverlay, type OverlayFigure, type OverlayTemplate } from 'klinecharts';
-import { AI_LINE_OVERLAY, AI_RANGE_OVERLAY, type AiOverlayExtend } from './constants';
+import {
+  AI_LINE_OVERLAY,
+  AI_RANGE_OVERLAY,
+  USER_RECT_OVERLAY,
+  type AiOverlayExtend,
+} from './constants';
 
 export * from './constants';
 
@@ -82,11 +87,64 @@ const aiPriceRange: OverlayTemplate<AiOverlayExtend> = {
   },
 };
 
+/**
+ * Interactive 2-click Price Range / Rectangle overlay for user manual drawing
+ * (klinecharts v10.1.1 has no built-in 2-point rectangle overlay).
+ */
+const userRect: OverlayTemplate = {
+  name: USER_RECT_OVERLAY,
+  totalStep: 3,
+  needDefaultPointFigure: true,
+  needDefaultXAxisFigure: true,
+  needDefaultYAxisFigure: true,
+  createPointFigures: ({ coordinates, overlay }): OverlayFigure[] => {
+    if (coordinates.length < 2) return [];
+    const [a, b] = coordinates;
+    if (!a || !b) return [];
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    const width = Math.max(1, Math.abs(a.x - b.x));
+    const height = Math.max(1, Math.abs(a.y - b.y));
+    const v0 = overlay.points[0]?.value;
+    const v1 = overlay.points[1]?.value;
+    const figures: OverlayFigure[] = [
+      {
+        type: 'rect',
+        attrs: { x, y, width, height },
+        styles: {
+          style: 'stroke_fill',
+          color: 'rgba(56, 189, 248, 0.14)',
+          borderColor: '#38bdf8',
+          borderSize: 1,
+        },
+      },
+    ];
+    if (typeof v0 === 'number' && typeof v1 === 'number' && v0 > 0) {
+      const diff = v1 - v0;
+      const pct = (diff / v0) * 100;
+      const sign = diff >= 0 ? '+' : '';
+      figures.push({
+        type: 'text',
+        ignoreEvent: true,
+        attrs: {
+          x: x + 6,
+          y: y + 4,
+          text: `${sign}${pct.toFixed(2)}%`,
+          baseline: 'top',
+        },
+        styles: labelStyles('#0284c7'),
+      });
+    }
+    return figures;
+  },
+};
+
 let registered = false;
 /** Idempotent; must only be called on the client. */
 export function registerAiOverlays(): void {
   if (registered) return;
   registerOverlay(aiPriceLine);
   registerOverlay(aiPriceRange);
+  registerOverlay(userRect);
   registered = true;
 }

@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { MarketType, ProviderId } from '../types';
 
+export type CryptoProviderId = 'binance' | 'okx';
 export type UsStockProviderId = 'yahoo' | 'finnhub' | 'alpaca' | 'polygon';
 
 export interface ActiveMarketSource {
@@ -11,9 +12,11 @@ export interface ActiveMarketSource {
   apiKey?: string;
   apiSecret?: string;
   customBaseUrl?: string;
+  customStreamUrl?: string;
 }
 
 interface DataSourceState {
+  cryptoProvider: CryptoProviderId;
   usStockProvider: UsStockProviderId;
   finnhubApiKey: string;
   alpacaApiKey: string;
@@ -21,8 +24,10 @@ interface DataSourceState {
   polygonApiKey: string;
   cnAShareProvider: 'eastmoney' | 'custom_http';
   customBridgeUrl: string;
+  customBridgeStreamUrl: string;
   customBridgeKey: string;
   configVersion: number;
+  setCryptoConfig: (provider: CryptoProviderId) => void;
   setUsStockConfig: (opts: {
     provider: UsStockProviderId;
     finnhubApiKey?: string;
@@ -30,13 +35,19 @@ interface DataSourceState {
     alpacaApiSecret?: string;
     polygonApiKey?: string;
   }) => void;
-  setCnAShareConfig: (provider: 'eastmoney' | 'custom_http', customBridgeUrl: string, customBridgeKey: string) => void;
+  setCnAShareConfig: (
+    provider: 'eastmoney' | 'custom_http',
+    customBridgeUrl: string,
+    customBridgeKey: string,
+    customBridgeStreamUrl?: string,
+  ) => void;
   getSourceForMarket: (market: MarketType) => ActiveMarketSource;
 }
 
 export const useDataSourceStore = create<DataSourceState>()(
   persist(
     (set, get) => ({
+      cryptoProvider: 'binance',
       usStockProvider: 'yahoo',
       finnhubApiKey: '',
       alpacaApiKey: '',
@@ -44,8 +55,15 @@ export const useDataSourceStore = create<DataSourceState>()(
       polygonApiKey: '',
       cnAShareProvider: 'eastmoney',
       customBridgeUrl: 'http://127.0.0.1:8000/klines',
+      customBridgeStreamUrl: '',
       customBridgeKey: '',
       configVersion: 0,
+
+      setCryptoConfig: (cryptoProvider) =>
+        set((s) => ({
+          cryptoProvider,
+          configVersion: s.configVersion + 1,
+        })),
 
       setUsStockConfig: ({ provider, finnhubApiKey, alpacaApiKey, alpacaApiSecret, polygonApiKey }) =>
         set((s) => ({
@@ -57,17 +75,19 @@ export const useDataSourceStore = create<DataSourceState>()(
           configVersion: s.configVersion + 1,
         })),
 
-      setCnAShareConfig: (cnAShareProvider, customBridgeUrl, customBridgeKey) =>
+      setCnAShareConfig: (cnAShareProvider, customBridgeUrl, customBridgeKey, customBridgeStreamUrl) =>
         set((s) => ({
           cnAShareProvider,
           customBridgeUrl: customBridgeUrl.trim(),
           customBridgeKey: customBridgeKey.trim(),
+          customBridgeStreamUrl:
+            customBridgeStreamUrl !== undefined ? customBridgeStreamUrl.trim() : s.customBridgeStreamUrl,
           configVersion: s.configVersion + 1,
         })),
 
       getSourceForMarket: (market) => {
         const s = get();
-        if (market === 'crypto') return { provider: 'binance' };
+        if (market === 'crypto') return { provider: s.cryptoProvider };
         if (market === 'us_stock') {
           if (s.usStockProvider === 'finnhub') {
             return { provider: 'finnhub', ...(s.finnhubApiKey ? { apiKey: s.finnhubApiKey } : {}) };
@@ -89,6 +109,7 @@ export const useDataSourceStore = create<DataSourceState>()(
           ...(s.cnAShareProvider === 'custom_http'
             ? {
                 customBaseUrl: s.customBridgeUrl,
+                ...(s.customBridgeStreamUrl ? { customStreamUrl: s.customBridgeStreamUrl } : {}),
                 ...(s.customBridgeKey ? { apiKey: s.customBridgeKey } : {}),
               }
             : {}),
@@ -107,6 +128,7 @@ export const useDataSourceStore = create<DataSourceState>()(
             },
       ),
       partialize: (s) => ({
+        cryptoProvider: s.cryptoProvider,
         usStockProvider: s.usStockProvider,
         finnhubApiKey: s.finnhubApiKey,
         alpacaApiKey: s.alpacaApiKey,
@@ -114,6 +136,7 @@ export const useDataSourceStore = create<DataSourceState>()(
         polygonApiKey: s.polygonApiKey,
         cnAShareProvider: s.cnAShareProvider,
         customBridgeUrl: s.customBridgeUrl,
+        customBridgeStreamUrl: s.customBridgeStreamUrl,
         customBridgeKey: s.customBridgeKey,
       }),
     },

@@ -1,6 +1,17 @@
-import type { Chart, KLineData, Overlay } from 'klinecharts';
-import { AI_GROUP_ID, AI_LINE_OVERLAY, AI_RANGE_OVERLAY, type AiOverlayExtend } from './constants';
+import type { Chart, KLineData, Overlay, OverlayMode } from 'klinecharts';
+import {
+  AI_GROUP_ID,
+  AI_LINE_OVERLAY,
+  AI_RANGE_OVERLAY,
+  TOOL_TO_OVERLAY,
+  USER_GROUP_ID,
+  USER_OVERLAY_NAMES,
+  type AiOverlayExtend,
+  type DrawingToolId,
+  type UserOverlayKind,
+} from './constants';
 import { guardDynamicIndicatorLabel, guardPrice, type ToolReceipt } from './priceGuard';
+import type { PersistedPoint, PersistedUserDrawing } from './userDrawings';
 import { isTimeframeSupported } from '../market/catalog';
 import type { OverlaySummary } from '../ai/contextSerializer';
 import type { Candle, MarketType, Timeframe } from '../types';
@@ -41,12 +52,21 @@ export interface ChartController {
   clearAiDrawings(): ToolReceipt;
   listOverlays(): OverlaySummary[];
   getCandles(): Candle[];
+  // Manual user drawing controls (strictly groupId: 'user_overlay')
+  startUserDrawing(tool: Exclude<DrawingToolId, 'pointer'>): string | null;
+  cancelPendingDrawing(): void;
+  setMagnetMode(enabled: boolean): void;
+  deleteSelectedUserOverlay(): ToolReceipt;
+  clearUserDrawings(): ToolReceipt;
+  listUserDrawings(): PersistedUserDrawing[];
+  restoreUserDrawings(drawings: readonly PersistedUserDrawing[]): number;
 }
 
 /** Narrow slice of the klinecharts Chart API we depend on (eases mocking). */
 export type ChartLike = Pick<
   Chart,
   | 'createOverlay'
+  | 'overrideOverlay'
   | 'removeOverlay'
   | 'getOverlays'
   | 'createIndicator'
@@ -64,14 +84,38 @@ function toCandle(d: KLineData): Candle {
   return { timestamp: d.timestamp, open: d.open, high: d.high, low: d.low, close: d.close, volume: d.volume ?? 0 };
 }
 
+function extractPersistedPoints(o: Overlay): PersistedPoint[] {
+  const pts: PersistedPoint[] = [];
+  for (const p of o.points) {
+    if (typeof p.value === 'number' && Number.isFinite(p.value)) {
+      const ts = typeof p.timestamp === 'number' && Number.isFinite(p.timestamp) ? p.timestamp : 0;
+      pts.push({ timestamp: ts, value: p.value });
+    }
+  }
+  return pts;
+}
+
+function isUserOverlayComplete(o: Overlay): boolean {
+  const pts = extractPersistedPoints(o);
+  if (o.name === 'horizontalStraightLine') return pts.length >= 1;
+  return pts.length >= 2;
+}
+
 export function createChartController(
   chart: ChartLike,
   deps: {
     setTimeframe: (tf: Timeframe) => void | Promise<void>;
     getContextMeta?: () => { market: MarketType; symbol: string; timeframe: Timeframe };
     onChange?: () => void;
+    onUserDrawingsChange?: (drawings: PersistedUserDrawing[]) => void;
+    onSelectionChange?: (id: string | null) => void;
+    onDrawingFinished?: () => void;
   },
 ): ChartController {
+  let magnetMode: OverlayMode = 'normal';
+  let pendingDrawingId: string | null = null;
+  let selectedUserOverlayId: string | null = null;
+
   const notify = () => deps.onChange?.();
 
   const priceRef = () => {
@@ -91,6 +135,58 @@ export function createChartController(
   const firstId = (r: ReturnType<Chart['createOverlay']>): string | null =>
     Array.isArray(r) ? (r[0] ?? null) : r;
 
+  const listUserDrawings = (): PersistedUserDrawing[] => {
+    const now = Date.now();
+    const userOverlays = chart.getOverlays({ groupId: USER_GROUP_ID });
+    const out: PersistedUserDrawing[] = [];
+    for (const o of userOverlays) {
+      if (!USER_OVERLAY_NAMES.has(o.name) || !isUserOverlayComplete(o)) continue;
+      const ext = (o.extendData ?? {}) as { createdAt?: number };
+      out.push({
+        id: o.id,
+        name: o.name as UserOverlayKind,
+        points: extractPersistedPoints(o),
+        createdAt: ext.createdAt ?? now,
+        updatedAt: now,
+      });
+    }
+    return out;
+  };
+
+  const emitUserDrawings = () => {
+    deps.onUserDrawingsChange?.(listUserDrawings());
+    notify();
+  };
+
+  const setSelected = (id: string | null) => {
+    if (selectedUserOverlayId === id) return;
+    selectedUserOverlayId = id;
+    deps.onSelectionChange?.(id);
+  };
+
+  const buildUserCallbacks = () => ({
+    onDrawEnd: ({ overlay }: { overlay: Overlay }) => {
+      if (pendingDrawingId === overlay.id) pendingDrawingId = null;
+      setSelected(overlay.id);
+      emitUserDrawings();
+      deps.onDrawingFinished?.();
+    },
+    onPressedMoveEnd: () => {
+      emitUserDrawings();
+    },
+    onSelected: ({ overlay }: { overlay: Overlay }) => {
+      if (overlay.groupId === USER_GROUP_ID) setSelected(overlay.id);
+    },
+    onDeselected: ({ overlay }: { overlay: Overlay }) => {
+      if (selectedUserOverlayId === overlay.id) setSelected(null);
+    },
+    onRemoved: ({ overlay }: { overlay: Overlay }) => {
+      if (pendingDrawingId === overlay.id) pendingDrawingId = null;
+      if (selectedUserOverlayId === overlay.id) setSelected(null);
+      notify();
+    },
+  });
+
   const summarize = (o: Overlay): OverlaySummary | null => {
     const source = o.groupId === AI_GROUP_ID ? 'ai' : 'user';
     const ext = (o.extendData ?? {}) as Partial<AiOverlayExtend>;
@@ -106,6 +202,16 @@ export function createChartController(
   };
 
   const findIndicator = (name: IndicatorName) => chart.getIndicators({ name })[0];
+
+  const cancelPendingDrawing = () => {
+    if (!pendingDrawingId) return;
+    const target = chart.getOverlays({ id: pendingDrawingId })[0];
+    if (target && !isUserOverlayComplete(target)) {
+      chart.removeOverlay({ id: pendingDrawingId });
+    }
+    pendingDrawingId = null;
+    notify();
+  };
 
   return {
     drawHorizontalLine({ price, label, color, style }) {
@@ -226,6 +332,84 @@ export function createChartController(
 
     getCandles() {
       return chart.getDataList().map(toCandle);
+    },
+
+    startUserDrawing(tool) {
+      cancelPendingDrawing();
+      const overlayName = TOOL_TO_OVERLAY[tool];
+      const id = firstId(
+        chart.createOverlay({
+          name: overlayName,
+          groupId: USER_GROUP_ID,
+          mode: magnetMode,
+          styles: {
+            line: { color: '#38bdf8', size: 1.5 },
+            point: { color: '#38bdf8', borderColor: '#0f172a', activeColor: '#7dd3fc' },
+          },
+          extendData: { createdAt: Date.now() },
+          ...buildUserCallbacks(),
+        }),
+      );
+      pendingDrawingId = id;
+      return id;
+    },
+
+    cancelPendingDrawing,
+
+    setMagnetMode(enabled) {
+      magnetMode = enabled ? 'weak_magnet' : 'normal';
+      chart.overrideOverlay({ groupId: USER_GROUP_ID, mode: magnetMode });
+    },
+
+    deleteSelectedUserOverlay() {
+      if (!selectedUserOverlayId) return { ok: false, reason: 'No user drawing selected.' };
+      const target = chart.getOverlays({ id: selectedUserOverlayId, groupId: USER_GROUP_ID })[0];
+      if (!target) {
+        setSelected(null);
+        return { ok: false, reason: 'Selected overlay is not a user drawing.' };
+      }
+      chart.removeOverlay({ id: selectedUserOverlayId });
+      setSelected(null);
+      emitUserDrawings();
+      return { ok: true, message: 'Removed selected user drawing.' };
+    },
+
+    clearUserDrawings() {
+      cancelPendingDrawing();
+      const count = chart.getOverlays({ groupId: USER_GROUP_ID }).length;
+      chart.removeOverlay({ groupId: USER_GROUP_ID });
+      setSelected(null);
+      emitUserDrawings();
+      return { ok: true, message: `Removed ${count} user overlay(s)` };
+    },
+
+    listUserDrawings,
+
+    restoreUserDrawings(drawings) {
+      chart.removeOverlay({ groupId: USER_GROUP_ID });
+      setSelected(null);
+      let restored = 0;
+      for (const d of drawings) {
+        if (!USER_OVERLAY_NAMES.has(d.name) || d.points.length === 0) continue;
+        const id = firstId(
+          chart.createOverlay({
+            id: d.id,
+            name: d.name,
+            groupId: USER_GROUP_ID,
+            mode: magnetMode,
+            points: d.points.map((p) => ({ timestamp: p.timestamp, value: p.value })),
+            styles: {
+              line: { color: '#38bdf8', size: 1.5 },
+              point: { color: '#38bdf8', borderColor: '#0f172a', activeColor: '#7dd3fc' },
+            },
+            extendData: { createdAt: d.createdAt },
+            ...buildUserCallbacks(),
+          }),
+        );
+        if (id) restored += 1;
+      }
+      notify();
+      return restored;
     },
   };
 }

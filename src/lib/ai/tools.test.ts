@@ -43,6 +43,13 @@ describe('toolRuntime', () => {
     clearAiDrawings: vi.fn(() => ({ ok: true as const })),
     listOverlays: vi.fn(() => []),
     getCandles: vi.fn(() => []),
+    startUserDrawing: vi.fn(() => null),
+    cancelPendingDrawing: vi.fn(),
+    setMagnetMode: vi.fn(),
+    deleteSelectedUserOverlay: vi.fn(() => ({ ok: true as const })),
+    clearUserDrawings: vi.fn(() => ({ ok: true as const })),
+    listUserDrawings: vi.fn(() => []),
+    restoreUserDrawings: vi.fn(() => 0),
   });
 
   it('dispatches valid tool calls and rejects invalid inputs safely', async () => {

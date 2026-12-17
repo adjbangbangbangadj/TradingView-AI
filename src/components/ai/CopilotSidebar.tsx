@@ -11,12 +11,14 @@ import { PersonaSelect } from './PersonaSelect';
 import { useChartController } from '@/components/chart/ChartControllerProvider';
 import { PlaybookManager } from '@/components/playbook/PlaybookManager';
 import { buildChartContext, serializeContext, type ChartContext } from '@/lib/ai/contextSerializer';
-import { ANALYZE_PROMPT } from '@/lib/ai/personas';
+import { ANALYZE_PROMPT, MTF_DIAGNOSE_PROMPT, REVIEW_DRAWINGS_PROMPT } from '@/lib/ai/personas';
 import { executeChartTool, MAX_TOOL_STEPS, shouldAutoContinue } from '@/lib/ai/toolRuntime';
+import { mtfCacheKey, serializeMtfDigest } from '@/lib/market/mtf';
 import { retrievePlaybookContext } from '@/lib/playbook/retriever';
 import { useChartStore } from '@/lib/store/chartStore';
 import { useDataSourceStore } from '@/lib/store/dataSourceStore';
 import { useMarketStore } from '@/lib/store/marketStore';
+import { useMtfStore } from '@/lib/store/mtfStore';
 import { usePlaybookStore } from '@/lib/store/playbookStore';
 import { useSettingsStore } from '@/lib/store/settingsStore';
 
@@ -34,12 +36,13 @@ function extractLastUserText(messages: readonly UIMessage[]): { id?: string; tex
   return { text: '' };
 }
 
-export function CopilotSidebar() {
+export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: number }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'chat' | 'playbook'>('chat');
   const { getController } = useChartController();
 
   const chartReady = useChartStore((s) => s.ready);
+  const userOverlayCount = useChartStore((s) => s.userOverlayCount);
   const profiles = useSettingsStore((s) => s.profiles);
   const activeProfileId = useSettingsStore((s) => s.activeProfileId);
   const hasHydrated = useSettingsStore((s) => s.hasHydrated);
@@ -58,10 +61,22 @@ export function CopilotSidebar() {
 
   const buildSnapshot = useCallback((): { ctx: ChartContext | null; text: string } => {
     const ctl = getController();
-    const { market, symbol, displayName, timeframe, priceChange24hPct } = useMarketStore.getState();
+    const { market, symbol, displayName, timeframe, priceChange24hPct, liveCandle } =
+      useMarketStore.getState();
     const providerId = useDataSourceStore.getState().getSourceForMarket(market).provider;
-    const candles = ctl?.getCandles() ?? [];
-    if (candles.length === 0) return { ctx: null, text: '' };
+    const rawCandles = ctl?.getCandles() ?? [];
+    if (rawCandles.length === 0) return { ctx: null, text: '' };
+
+    // KLineChart's getDataList() is updated synchronously on every live tick; only append
+    // marketStore.liveCandle if it rolled to a newer bar not yet reflected in rawCandles.
+    const candles = [...rawCandles];
+    if (liveCandle) {
+      const last = candles[candles.length - 1]!;
+      if (liveCandle.timestamp > last.timestamp) {
+        candles.push(liveCandle);
+      }
+    }
+
     const ctx = buildChartContext({
       market,
       providerId,
@@ -70,6 +85,7 @@ export function CopilotSidebar() {
       timeframe,
       candles,
       overlays: ctl?.listOverlays() ?? [],
+      userDrawings: ctl?.listUserDrawings() ?? [],
       priceChange24hPct,
     });
     return { ctx, text: serializeContext(ctx) };
@@ -93,6 +109,15 @@ export function CopilotSidebar() {
             usePlaybookStore.getState().setTurnCitations(lastUser.id, retrieval.allChunks);
           }
 
+          // Attach compact MTF digest when snapshot matches active instrument
+          const { market, symbol, timeframe } = useMarketStore.getState();
+          const provider = useDataSourceStore.getState().getSourceForMarket(market).provider;
+          const mtfSnap = useMtfStore.getState().snapshot;
+          const mtfContext =
+            mtfSnap && mtfSnap.key === mtfCacheKey(market, symbol, provider)
+              ? serializeMtfDigest(mtfSnap, timeframe)
+              : '';
+
           return {
             body: {
               messages,
@@ -106,6 +131,7 @@ export function CopilotSidebar() {
                 : undefined,
               personaPrompt: settings.getActivePersonaPrompt(),
               playbookContext: retrieval.promptBlock,
+              mtfContext,
               chartContext: snapshot.text,
             },
           };
@@ -145,19 +171,49 @@ export function CopilotSidebar() {
 
   const isStreaming = status === 'submitted' || status === 'streaming';
 
-  const handleSend = (text: string) => {
+  const handleSend = useCallback(
+    (text: string) => {
+      if (!activeProfile) {
+        setSettingsOpen(true);
+        return;
+      }
+      setActiveTab('chat');
+      clearError();
+      void sendMessage({ text });
+    },
+    [activeProfile, clearError, sendMessage],
+  );
+
+  const handleQuickAnalyze = () => {
+    handleSend(ANALYZE_PROMPT);
+  };
+
+  const handleReviewDrawings = () => {
+    handleSend(REVIEW_DRAWINGS_PROMPT);
+  };
+
+  const handleMtfDiagnose = useCallback(() => {
     if (!activeProfile) {
       setSettingsOpen(true);
       return;
     }
     setActiveTab('chat');
-    clearError();
-    void sendMessage({ text });
-  };
+    void useMtfStore
+      .getState()
+      .refresh({ activeCandles: getController()?.getCandles() })
+      .finally(() => {
+        clearError();
+        void sendMessage({ text: MTF_DIAGNOSE_PROMPT });
+      });
+  }, [activeProfile, clearError, getController, sendMessage]);
 
-  const handleQuickAnalyze = () => {
-    handleSend(ANALYZE_PROMPT);
-  };
+  const lastTriggerRef = useRef(mtfTriggerNonce);
+  useEffect(() => {
+    if (mtfTriggerNonce > lastTriggerRef.current) {
+      lastTriggerRef.current = mtfTriggerNonce;
+      handleMtfDiagnose();
+    }
+  }, [mtfTriggerNonce, handleMtfDiagnose]);
 
   return (
     <aside
@@ -272,9 +328,12 @@ export function CopilotSidebar() {
           <ChatInput
             disabled={!chartReady || !activeProfile}
             isStreaming={isStreaming}
+            userOverlayCount={userOverlayCount}
             onSend={handleSend}
             onStop={() => void stop()}
             onQuickAnalyze={handleQuickAnalyze}
+            onReviewDrawings={handleReviewDrawings}
+            onMtfDiagnose={handleMtfDiagnose}
           />
         </>
       )}

@@ -24,7 +24,7 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
     label: '加密货币',
     shortLabel: 'Crypto',
     defaultProvider: 'binance',
-    providers: ['binance'],
+    providers: ['binance', 'okx'],
     supportedTimeframes: ['15m', '1h', '4h', '1d'],
     defaultSymbol: 'BTCUSDT',
     placeholder: '输入币对如 BNBUSDT',
@@ -72,6 +72,7 @@ export const PROVIDER_META: Record<
   { id: ProviderId; name: string; market: MarketType; realtimeMode: RealtimeMode; requiresKey: boolean }
 > = {
   binance: { id: 'binance', name: 'Binance Public', market: 'crypto', realtimeMode: 'ws', requiresKey: false },
+  okx: { id: 'okx', name: 'OKX Public WS', market: 'crypto', realtimeMode: 'ws', requiresKey: false },
   yahoo: { id: 'yahoo', name: 'Yahoo Finance (免费默认)', market: 'us_stock', realtimeMode: 'poll', requiresKey: false },
   finnhub: { id: 'finnhub', name: 'Finnhub (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
   alpaca: { id: 'alpaca', name: 'Alpaca IEX (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
@@ -136,4 +137,34 @@ export function getPrecisionForInstrument(market: MarketType, symbol: string): {
   if (market === 'us_stock') return { price: 2, volume: 0 };
   if (symbol === 'SOLUSDT') return { price: 3, volume: 2 };
   return { price: 2, volume: 3 };
+}
+
+/**
+ * Convert a spot symbol like "BTCUSDT" -> "BTC-USDT" for OKX v5 public channels.
+ */
+export function toOkxInstId(symbol: string): string {
+  const s = symbol.trim().toUpperCase();
+  if (s.includes('-')) return s;
+  for (const quote of ['USDT', 'USDC', 'USD', 'BTC', 'ETH']) {
+    if (s.endsWith(quote) && s.length > quote.length) {
+      return `${s.slice(0, -quote.length)}-${quote}`;
+    }
+  }
+  return s;
+}
+
+/**
+ * Map app timeframe to OKX public candle channel name (UTC-aligned daily bar matches Binance 1d).
+ */
+export function toOkxChannel(tf: Timeframe): string {
+  switch (tf) {
+    case '15m':
+      return 'candle15m';
+    case '1h':
+      return 'candle1H';
+    case '4h':
+      return 'candle4H';
+    case '1d':
+      return 'candle1Dutc';
+  }
 }

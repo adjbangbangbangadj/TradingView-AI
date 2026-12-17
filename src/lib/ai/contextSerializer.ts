@@ -1,3 +1,4 @@
+import { describeUserDrawing, type PersistedUserDrawing, type UserDrawingDescription } from '../chart/userDrawings';
 import { ema, rsi, atr, recentSwings, type SwingPoint } from '../indicators';
 import type { Candle, MarketType, ProviderId, SymbolId, Timeframe } from '../types';
 
@@ -23,6 +24,7 @@ export interface ChartContext {
   indicators: { ema20: (number | null)[]; ema50: (number | null)[]; rsi14: (number | null)[]; atr14: (number | null)[] };
   swings: { highs: SwingPoint[]; lows: SwingPoint[] };
   overlays: OverlaySummary[];
+  userDrawings: UserDrawingDescription[];
   barCount: number;
   ohlcvCsv: string;
 }
@@ -67,6 +69,7 @@ export function buildChartContext(
     timeframe: Timeframe;
     candles: readonly Candle[];
     overlays: OverlaySummary[];
+    userDrawings?: readonly PersistedUserDrawing[];
     priceChange24hPct: number | null;
     now?: Date;
   },
@@ -92,6 +95,7 @@ export function buildChartContext(
     },
     swings: recentSwings(candles, 3, 3),
     overlays: input.overlays,
+    userDrawings: (input.userDrawings ?? []).map((d) => describeUserDrawing(d, last)),
     barCount: Math.min(candles.length, maxBars),
     ohlcvCsv: candlesToCsv(candles, maxBars),
   };
@@ -102,16 +106,42 @@ export function serializeContext(ctx: ChartContext): string {
   const pd = priceDecimals(ctx.currentPrice);
   const p = (n: number | null | undefined) => fmt(n, pd);
   const sw = (s: SwingPoint) => `${p(s.price)}@${Math.floor(s.timestamp / 1000)}`;
-  const ov =
-    ctx.overlays.length === 0
+  const aiOverlays = ctx.overlays.filter((o) => o.source === 'ai');
+  const aiOvText =
+    aiOverlays.length === 0
       ? 'none'
-      : ctx.overlays
+      : aiOverlays
           .map((o) =>
             o.kind === 'hline'
-              ? `[${o.source}] hline ${p(o.price)} "${o.label ?? ''}"`
-              : `[${o.source}] range ${p(o.startPrice)}-${p(o.endPrice)} "${o.label ?? ''}"`,
+              ? `[ai] hline ${p(o.price)} "${o.label ?? ''}"`
+              : `[ai] range ${p(o.startPrice)}-${p(o.endPrice)} "${o.label ?? ''}"`,
           )
           .join('; ');
+
+  const userDrawingLines =
+    ctx.userDrawings.length === 0
+      ? ['none']
+      : ctx.userDrawings.map((d, idx) => {
+          const anchors = d.points
+            .map((pt) => `${p(pt.value)}@${Math.floor(pt.timestamp / 1000)}`)
+            .join(' -> ');
+          const extras: string[] = [];
+          if (d.projection) {
+            const rel =
+              d.projection.diffPct !== null
+                ? ` (现价相对趋势线 ${d.projection.diffPct >= 0 ? '+' : ''}${d.projection.diffPct}%)`
+                : '';
+            extras.push(`${d.projection.slopeDirection}, 最新K线投影价=${p(d.projection.projectedPrice)}${rel}`);
+          }
+          if (d.fibLevels) {
+            extras.push(`Fib(${d.fibLevels.map((f) => `${f.level}=${p(f.price)}`).join(', ')})`);
+          }
+          if (d.rangeBounds) {
+            extras.push(`区间=${p(d.rangeBounds.low)}-${p(d.rangeBounds.high)} (幅度 ${d.rangeBounds.spanPct}%)`);
+          }
+          return `${idx + 1}. [${d.kindLabel}/${d.name}] anchors=[${anchors}]${extras.length ? ` | ${extras.join(' ; ')}` : ''}`;
+        });
+
   const headerPrefix = [
     ctx.market ? `market=${ctx.market}` : '',
     ctx.providerId ? `provider=${ctx.providerId}` : '',
@@ -131,7 +161,9 @@ export function serializeContext(ctx: ChartContext): string {
     '### Swing structure (price@unixSec)',
     `swingHighs=${ctx.swings.highs.map(sw).join(' ') || 'none'}`,
     `swingLows=${ctx.swings.lows.map(sw).join(' ') || 'none'}`,
-    `### Existing overlays: ${ov}`,
+    '### User Hand-Drawn Overlays (user_overlay)',
+    ...userDrawingLines,
+    `### AI Overlays (ai_overlay): ${aiOvText}`,
     `### OHLCV (latest ${ctx.barCount} bars, t=unix seconds)`,
     ctx.ohlcvCsv,
   ].join('\n');
