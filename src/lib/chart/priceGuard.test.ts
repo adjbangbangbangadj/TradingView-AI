@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { guardPrice } from './priceGuard';
+import { guardDynamicIndicatorLabel, guardPrice } from './priceGuard';
 
 const ref = { lastClose: 100, visibleLow: 90, visibleHigh: 110 };
+
+describe('guardDynamicIndicatorLabel', () => {
+  it('blocks dynamic moving-average / band indicator labels', () => {
+    for (const label of ['EMA20', '支撑 S1（EMA20）', '支撑 S4（EMA50）', 'MA60 支撑', 'BOLL上轨', 'SMA200', 'VWAP', '均线支撑', '布林中轨']) {
+      const r = guardDynamicIndicatorLabel(label);
+      expect(r, `expected "${label}" to be rejected`).toMatchObject({ ok: false });
+      expect(r && !r.ok && r.reason).toContain('addIndicator');
+    }
+  });
+
+  it('allows legitimate static support/resistance and trade labels', () => {
+    for (const label of ['支撑 S1', '阻力 R1（前高）', '支撑 S2（摆动低点）', 'DEMAND ZONE', 'MAX 高点', 'SMALL', 'MARK', 'Entry', 'SL', 'TP1']) {
+      expect(guardDynamicIndicatorLabel(label), `expected "${label}" to pass`).toBeNull();
+    }
+  });
+});
 
 describe('guardPrice', () => {
   it('accepts prices within 50% of the last close', () => {

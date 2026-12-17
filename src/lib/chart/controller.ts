@@ -1,8 +1,9 @@
 import type { Chart, KLineData, Overlay } from 'klinecharts';
 import { AI_GROUP_ID, AI_LINE_OVERLAY, AI_RANGE_OVERLAY, type AiOverlayExtend } from './constants';
-import { guardPrice, type ToolReceipt } from './priceGuard';
+import { guardDynamicIndicatorLabel, guardPrice, type ToolReceipt } from './priceGuard';
+import { isTimeframeSupported } from '../market/catalog';
 import type { OverlaySummary } from '../ai/contextSerializer';
-import type { Candle, Timeframe } from '../types';
+import type { Candle, MarketType, Timeframe } from '../types';
 
 export type { ToolReceipt };
 
@@ -65,7 +66,11 @@ function toCandle(d: KLineData): Candle {
 
 export function createChartController(
   chart: ChartLike,
-  deps: { setTimeframe: (tf: Timeframe) => void | Promise<void>; onChange?: () => void },
+  deps: {
+    setTimeframe: (tf: Timeframe) => void | Promise<void>;
+    getContextMeta?: () => { market: MarketType; symbol: string; timeframe: Timeframe };
+    onChange?: () => void;
+  },
 ): ChartController {
   const notify = () => deps.onChange?.();
 
@@ -104,16 +109,24 @@ export function createChartController(
 
   return {
     drawHorizontalLine({ price, label, color, style }) {
+      const dynamicRejected = guardDynamicIndicatorLabel(label);
+      if (dynamicRejected) return dynamicRejected;
       const ref = priceRef();
       const rejected = guardPrice(price, ref);
       if (rejected) return rejected;
+      const meta = deps.getContextMeta?.();
       const id = firstId(
         chart.createOverlay({
           name: AI_LINE_OVERLAY,
           groupId: AI_GROUP_ID,
           lock: true,
           points: [{ timestamp: ref.lastTs, value: price }],
-          extendData: { label, color: color ?? DEFAULT_LINE_COLOR, style: style ?? 'solid' } satisfies AiOverlayExtend,
+          extendData: {
+            label,
+            color: color ?? DEFAULT_LINE_COLOR,
+            style: style ?? 'solid',
+            ...(meta ?? {}),
+          } satisfies AiOverlayExtend,
         }),
       );
       if (!id) return { ok: false, reason: 'Chart refused to create overlay (chart not ready?).' };
@@ -128,6 +141,7 @@ export function createChartController(
       if (startPrice === endPrice) return { ok: false, reason: 'startPrice and endPrice must differ.' };
       const lo = Math.min(startPrice, endPrice);
       const hi = Math.max(startPrice, endPrice);
+      const meta = deps.getContextMeta?.();
       const id = firstId(
         chart.createOverlay({
           name: AI_RANGE_OVERLAY,
@@ -137,7 +151,11 @@ export function createChartController(
             { timestamp: ref.lastTs, value: hi },
             { timestamp: ref.lastTs, value: lo },
           ],
-          extendData: { label, color: color ?? DEFAULT_RANGE_COLOR } satisfies AiOverlayExtend,
+          extendData: {
+            label,
+            color: color ?? DEFAULT_RANGE_COLOR,
+            ...(meta ?? {}),
+          } satisfies AiOverlayExtend,
         }),
       );
       if (!id) return { ok: false, reason: 'Chart refused to create overlay (chart not ready?).' };
@@ -178,6 +196,16 @@ export function createChartController(
     },
 
     async switchTimeframe({ timeframe }) {
+      const market = deps.getContextMeta?.().market ?? 'crypto';
+      if (!isTimeframeSupported(market, timeframe)) {
+        return {
+          ok: false,
+          reason:
+            market === 'cn_a_share' && timeframe === '4h'
+              ? 'A 股每个交易日仅 4 小时，不支持 4h 周期，请改用 1h 或 1d。'
+              : `Market ${market} does not support timeframe ${timeframe}.`,
+        };
+      }
       await deps.setTimeframe(timeframe);
       return { ok: true, message: `Timeframe switched to ${timeframe}` };
     },

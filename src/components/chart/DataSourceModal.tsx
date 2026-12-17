@@ -1,0 +1,311 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Database, Eye, EyeOff, Loader2, Wifi, X, XCircle } from 'lucide-react';
+import { testMarketDataSource, type DataSourceTestResult } from '@/lib/market/client';
+import { useDataSourceStore } from '@/lib/store/dataSourceStore';
+import type { MarketType, ProviderId } from '@/lib/types';
+
+export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const usStockProvider = useDataSourceStore((s) => s.usStockProvider);
+  const polygonApiKey = useDataSourceStore((s) => s.polygonApiKey);
+  const cnAShareProvider = useDataSourceStore((s) => s.cnAShareProvider);
+  const customBridgeUrl = useDataSourceStore((s) => s.customBridgeUrl);
+  const customBridgeKey = useDataSourceStore((s) => s.customBridgeKey);
+  const setUsStockConfig = useDataSourceStore((s) => s.setUsStockConfig);
+  const setCnAShareConfig = useDataSourceStore((s) => s.setCnAShareConfig);
+
+  const [usProv, setUsProv] = useState<'yahoo' | 'polygon'>(usStockProvider);
+  const [polyKey, setPolyKey] = useState(polygonApiKey);
+  const [cnProv, setCnProv] = useState<'eastmoney' | 'custom_http'>(cnAShareProvider);
+  const [bridgeUrl, setBridgeUrl] = useState(customBridgeUrl);
+  const [bridgeKey, setBridgeKey] = useState(customBridgeKey);
+  const [showPolyKey, setShowPolyKey] = useState(false);
+
+  const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, DataSourceTestResult>>({});
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setUsProv(usStockProvider);
+    setPolyKey(polygonApiKey);
+    setCnProv(cnAShareProvider);
+    setBridgeUrl(customBridgeUrl);
+    setBridgeKey(customBridgeKey);
+    setTestResults({});
+    setSavedNotice(false);
+  }, [open, usStockProvider, polygonApiKey, cnAShareProvider, customBridgeUrl, customBridgeKey]);
+
+  if (!open) return null;
+
+  const runTest = async (
+    slot: string,
+    params: { market: MarketType; provider: ProviderId; symbol: string; apiKey?: string; customBaseUrl?: string },
+  ) => {
+    setTestingKey(slot);
+    try {
+      const r = await testMarketDataSource(params);
+      setTestResults((prev) => ({ ...prev, [slot]: r }));
+    } catch (e) {
+      setTestResults((prev) => ({
+        ...prev,
+        [slot]: { ok: false, latencyMs: 0, provider: params.provider, error: (e as Error).message },
+      }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleSave = () => {
+    setUsStockConfig(usProv, polyKey);
+    setCnAShareConfig(cnProv, bridgeUrl, bridgeKey);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 1600);
+  };
+
+  const renderResult = (slot: string) => {
+    const r = testResults[slot];
+    if (!r) return null;
+    return (
+      <div
+        data-testid={`ds-test-result-${slot}`}
+        className={`mt-2 flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+          r.ok
+            ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+            : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+        }`}
+      >
+        {r.ok ? (
+          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+        ) : (
+          <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+        )}
+        <div className="min-w-0 flex-1 break-words">
+          {r.ok ? (
+            <span>
+              数据源可用 · 延迟 <strong>{r.latencyMs} ms</strong> · 获取 {r.barCount} 根日线（最新价 {r.lastPrice}）
+            </span>
+          ) : (
+            <span>
+              测试失败（{r.latencyMs} ms）：{r.error}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="多市场 BYOD 数据源配置"
+      data-testid="datasource-modal"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-700/80 bg-[#121826] text-slate-200 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Database className="h-4 w-4 text-indigo-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">多市场数据源配置（BYOD）</h2>
+              <p className="text-xs text-slate-400">
+                所有外部行情均经由本地 Next.js 代理转发；密钥仅存于本机浏览器 localStorage。
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            aria-label="关闭数据源设置"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          {/* US Stocks */}
+          <section className="rounded-lg border border-slate-800 bg-[#0e131f] p-3.5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-100">美股数据源（US Stocks）</span>
+              <button
+                type="button"
+                disabled={testingKey !== null}
+                onClick={() =>
+                  void runTest('us', {
+                    market: 'us_stock',
+                    provider: usProv,
+                    symbol: 'AAPL',
+                    apiKey: usProv === 'polygon' ? polyKey : undefined,
+                  })
+                }
+                data-testid="test-ds-us"
+                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 disabled:opacity-50"
+              >
+                {testingKey === 'us' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wifi className="h-3 w-3" />}
+                测试数据源 (AAPL)
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setUsProv('yahoo')}
+                data-testid="ds-us-yahoo"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  usProv === 'yahoo'
+                    ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">Yahoo Finance</div>
+                <div className="text-[10px] opacity-75">免费零密钥（默认）</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUsProv('polygon')}
+                data-testid="ds-us-polygon"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  usProv === 'polygon'
+                    ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">Polygon.io</div>
+                <div className="text-[10px] opacity-75">BYOD API Key（原生4h）</div>
+              </button>
+            </div>
+
+            {usProv === 'polygon' && (
+              <label className="mt-3 block">
+                <span className="mb-1 block text-[11px] text-slate-300">Polygon.io API Key</span>
+                <div className="relative">
+                  <input
+                    type={showPolyKey ? 'text' : 'password'}
+                    value={polyKey}
+                    onChange={(e) => setPolyKey(e.target.value)}
+                    placeholder="填入 Polygon API Key"
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-8 pl-3 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPolyKey((v) => !v)}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400"
+                  >
+                    {showPolyKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </label>
+            )}
+            {renderResult('us')}
+          </section>
+
+          {/* CN A-Shares */}
+          <section className="rounded-lg border border-slate-800 bg-[#0e131f] p-3.5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-100">A 股数据源（CN A-Shares · 默认前复权）</span>
+              <button
+                type="button"
+                disabled={testingKey !== null}
+                onClick={() =>
+                  void runTest('cn', {
+                    market: 'cn_a_share',
+                    provider: cnProv,
+                    symbol: '600519',
+                    customBaseUrl: cnProv === 'custom_http' ? bridgeUrl : undefined,
+                    apiKey: cnProv === 'custom_http' ? bridgeKey : undefined,
+                  })
+                }
+                data-testid="test-ds-cn"
+                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 disabled:opacity-50"
+              >
+                {testingKey === 'cn' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wifi className="h-3 w-3" />}
+                测试数据源 (600519)
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setCnProv('eastmoney')}
+                data-testid="ds-cn-eastmoney"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  cnProv === 'eastmoney'
+                    ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">东方财富公开接口</div>
+                <div className="text-[10px] opacity-75">免费零密钥 · 前复权</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCnProv('custom_http')}
+                data-testid="ds-cn-custom"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  cnProv === 'custom_http'
+                    ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">自定义 HTTP 桥接</div>
+                <div className="text-[10px] opacity-75">AkShare / Tushare 本地服务</div>
+              </button>
+            </div>
+
+            {cnProv === 'custom_http' && (
+              <div className="mt-3 space-y-2.5">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-300">桥接 Endpoint URL</span>
+                  <input
+                    type="url"
+                    value={bridgeUrl}
+                    onChange={(e) => setBridgeUrl(e.target.value)}
+                    data-testid="custom-bridge-url-input"
+                    placeholder="http://127.0.0.1:8000/klines"
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-300">可选鉴权 Token（Bearer）</span>
+                  <input
+                    type="password"
+                    value={bridgeKey}
+                    onChange={(e) => setBridgeKey(e.target.value)}
+                    placeholder="留空则无鉴权头"
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                </label>
+                <p className="rounded bg-slate-950/90 p-2 font-mono text-[10px] leading-relaxed text-slate-400">
+                  契约：GET {'{url}'}?symbol=600519&amp;interval=1d&amp;limit=500 → 返回 JSON 数组{' '}
+                  {'[{ timestamp, open, high, low, close, volume }]'} 或 {'{ candles, displayName }'}
+                </p>
+              </div>
+            )}
+            {renderResult('cn')}
+          </section>
+
+          {/* Crypto info */}
+          <section className="rounded-lg border border-slate-800/70 bg-[#0e131f]/60 px-3.5 py-2.5 text-xs text-slate-400">
+            <span className="font-semibold text-slate-200">加密货币（Crypto）</span>：默认使用 Binance 公共接口（
+            <code className="text-slate-300">data-api.binance.vision</code> + WS 实时流 / 5s 轮询自动降级）。
+          </section>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+          {savedNotice && <span className="text-xs text-emerald-400">已保存并应用</span>}
+          <button
+            type="button"
+            onClick={handleSave}
+            data-testid="save-datasource-btn"
+            className="rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+          >
+            保存配置
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

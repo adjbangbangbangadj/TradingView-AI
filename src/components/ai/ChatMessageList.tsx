@@ -4,6 +4,8 @@ import { useEffect, useRef } from 'react';
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
 import { Bot, Sparkles, User } from 'lucide-react';
 import { ToolCallCard } from './ToolCallCard';
+import { PlaybookCitationBadge } from '@/components/playbook/PlaybookCitationBadge';
+import { usePlaybookStore } from '@/lib/store/playbookStore';
 
 function renderFormattedText(text: string) {
   return text.split('\n').map((line, i) => {
@@ -49,6 +51,7 @@ export function ChatMessageList({
   onQuickAnalyze: () => void;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const citationsByUserMsgId = usePlaybookStore((s) => s.citationsByUserMsgId);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -79,8 +82,13 @@ export function ChatMessageList({
 
   return (
     <div className="flex-1 space-y-3 overflow-y-auto px-3 py-3" data-testid="chat-message-list">
-      {messages.map((m) => {
+      {messages.map((m, msgIdx) => {
         const isUser = m.role === 'user';
+        const prevUserId =
+          !isUser && msgIdx > 0 && messages[msgIdx - 1]?.role === 'user'
+            ? messages[msgIdx - 1]!.id
+            : undefined;
+        const turnCitations = prevUserId ? citationsByUserMsgId[prevUserId] : undefined;
         return (
           <div key={m.id} className={`flex gap-2 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
             <div
@@ -100,6 +108,9 @@ export function ChatMessageList({
                   : 'bg-[#151c2c] text-slate-300 ring-1 ring-slate-800'
               }`}
             >
+              {turnCitations && turnCitations.length > 0 && (
+                <PlaybookCitationBadge chunks={turnCitations} />
+              )}
               {m.parts.map((part, idx) => {
                 if (part.type === 'text') {
                   if (!part.text) return null;

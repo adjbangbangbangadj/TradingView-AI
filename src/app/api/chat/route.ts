@@ -19,6 +19,7 @@ const chatBodySchema = z.object({
   messages: z.array(z.unknown()).min(1),
   profile: providerConfigSchema,
   personaPrompt: z.string().min(1).max(8000),
+  playbookContext: z.string().max(12_000).default(''),
   chartContext: z.string().max(40_000).default(''),
 });
 
@@ -41,7 +42,7 @@ export async function POST(req: Request) {
     );
   }
 
-  const { messages, profile, personaPrompt, chartContext } = parsed.data;
+  const { messages, profile, personaPrompt, playbookContext, chartContext } = parsed.data;
   const trimmedKey = profile.apiKey?.trim() || undefined;
 
   try {
@@ -51,7 +52,9 @@ export async function POST(req: Request) {
       ...(trimmedKey ? { apiKey: trimmedKey } : {}),
     });
 
-    const instructions = chartContext ? `${personaPrompt}\n\n${chartContext}` : personaPrompt;
+    const instructions = [personaPrompt, playbookContext.trim(), chartContext.trim()]
+      .filter(Boolean)
+      .join('\n\n');
     const modelMessages = await convertToModelMessages(messages as UIMessage[], {
       tools: chartTools,
       ignoreIncompleteToolCalls: true,

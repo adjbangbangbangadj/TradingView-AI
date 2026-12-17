@@ -108,11 +108,31 @@ describe('ChartController', () => {
     expect(ctl.hasIndicator('RSI')).toBe(true);
   });
 
-  it('switchTimeframe delegates to the store', async () => {
+  it('switchTimeframe delegates to the store and rejects 4h on cn_a_share', async () => {
     const setTimeframe = vi.fn();
     const { chart } = makeChart();
-    const ctl = createChartController(chart, { setTimeframe });
+    const ctl = createChartController(chart, {
+      setTimeframe,
+      getContextMeta: () => ({ market: 'crypto', symbol: 'BTCUSDT', timeframe: '15m' }),
+    });
     await expect(ctl.switchTimeframe({ timeframe: '4h' })).resolves.toMatchObject({ ok: true });
     expect(setTimeframe).toHaveBeenCalledWith('4h');
+
+    const cnCtl = createChartController(chart, {
+      setTimeframe: vi.fn(),
+      getContextMeta: () => ({ market: 'cn_a_share', symbol: '600519', timeframe: '1d' }),
+    });
+    const rej = await cnCtl.switchTimeframe({ timeframe: '4h' });
+    expect(rej.ok).toBe(false);
+    expect(!rej.ok && rej.reason).toContain('4h');
+  });
+
+  it('blocks drawing EMA/MA dynamic indicators as static horizontal lines', () => {
+    const { chart, raw } = makeChart();
+    const ctl = createChartController(chart, { setTimeframe: vi.fn() });
+    const res = ctl.drawHorizontalLine({ price: 101, label: '支撑 S1（EMA20）' });
+    expect(res.ok).toBe(false);
+    expect(!res.ok && res.reason).toContain('addIndicator');
+    expect(raw.createOverlay).not.toHaveBeenCalled();
   });
 });

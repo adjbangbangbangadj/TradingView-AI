@@ -19,7 +19,13 @@ Expose the following strictly typed tools to the LLM (using Zod schemas):
 ## 3. Anti-Hallucination Price Guard
 Before executing `drawHorizontalLine` or `drawPriceRange`, validate that the requested price is within reasonable bounds of the current visible price range (e.g., within 50% of current close) unless explicitly confirmed, and return a structured execution receipt (`{ ok: true, overlayId }` or `{ ok: false, reason }`) back to the LLM.
 
-## 4. Verified klinecharts v10.1.1 API Signatures (from `node_modules/klinecharts/dist/index.d.ts`)
+## 4. Drawing Discipline & Cleanup Policy (M1 Live-Test Learnings)
+1. **No Static Lines for Dynamic Indicators**: When referencing dynamic indicators (`EMA`, `MA`, `BOLL`), the model MUST invoke `addIndicator` instead of plotting the current indicator value as a static `drawHorizontalLine`. Limit static horizontal support/resistance lines to **at most 2–3 most critical levels** per turn to avoid cluttering the canvas.
+2. **Switch Cleanup Strategy**:
+   - Switching `symbol` or `market` MUST immediately clear all `groupId: 'ai_overlay'` overlays so stale price levels never bleed across instruments.
+   - Switching `timeframe` MUST either tag AI overlays with their originating `timeframe` or automatically clear previous-timeframe AI overlays (default: auto-clear on timeframe switch, except when triggered inside a multi-timeframe AI tool step if desired, or cleanly clear on every timeframe change so every chart view starts clean).
+
+## 5. Verified klinecharts v10.1.1 API Signatures (from `node_modules/klinecharts/dist/index.d.ts`)
 > v10 is NOT v9: there is no `applyNewData` / `updateData` / `loadMore`. Data flows exclusively through a `DataLoader`.
 
 ```ts

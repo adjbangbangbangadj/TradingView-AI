@@ -8,6 +8,25 @@ export interface PriceReference {
   visibleHigh: number;
 }
 
+const DYNAMIC_INDICATOR_LABEL_RE =
+  /(?:^|[\s（(【\[\/\-_:,，])(EMA|MA|SMA|BOLL|VWAP)\d*(?:$|[\s）)】\]\/\-_:,，\u4e00-\u9fff])|均线|布林/i;
+
+/**
+ * Prevent plotting dynamic indicators (EMA/MA/SMA/BOLL/VWAP) as static horizontal lines.
+ * Returns null when label is acceptable; otherwise an instructive error receipt guiding addIndicator.
+ */
+export function guardDynamicIndicatorLabel(label: string): ToolReceipt | null {
+  if (DYNAMIC_INDICATOR_LABEL_RE.test(label.trim())) {
+    return {
+      ok: false,
+      reason:
+        `Rejected "${label}": EMA/MA/SMA/BOLL/VWAP are dynamic indicators and must NOT be drawn as static horizontal lines. ` +
+        'Call addIndicator (e.g. { name: "EMA", params: [20, 50], pane: "main" }) instead, and reserve drawHorizontalLine for 2–3 key static support/resistance levels.',
+    };
+  }
+  return null;
+}
+
 /**
  * Anti-hallucination guard. Returns `null` when the price is acceptable,
  * otherwise a failed receipt explaining why.

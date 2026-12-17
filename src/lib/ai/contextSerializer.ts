@@ -1,5 +1,5 @@
 import { ema, rsi, atr, recentSwings, type SwingPoint } from '../indicators';
-import type { Candle, SymbolId, Timeframe } from '../types';
+import type { Candle, MarketType, ProviderId, SymbolId, Timeframe } from '../types';
 
 export interface OverlaySummary {
   id: string;
@@ -12,7 +12,10 @@ export interface OverlaySummary {
 }
 
 export interface ChartContext {
+  market?: MarketType;
+  providerId?: ProviderId;
   symbol: SymbolId;
+  displayName?: string;
   timeframe: Timeframe;
   currentPrice: number;
   priceChange24hPct: number | null;
@@ -57,7 +60,10 @@ const last3 = (s: (number | null)[]) => s.slice(-3);
 
 export function buildChartContext(
   input: {
+    market?: MarketType;
+    providerId?: ProviderId;
     symbol: SymbolId;
+    displayName?: string;
     timeframe: Timeframe;
     candles: readonly Candle[];
     overlays: OverlaySummary[];
@@ -70,7 +76,10 @@ export function buildChartContext(
   const closes = candles.map((c) => c.close);
   const last = candles.at(-1);
   return {
+    market: input.market,
+    providerId: input.providerId,
     symbol: input.symbol,
+    displayName: input.displayName,
     timeframe: input.timeframe,
     currentPrice: last?.close ?? NaN,
     priceChange24hPct: input.priceChange24hPct,
@@ -103,9 +112,17 @@ export function serializeContext(ctx: ChartContext): string {
               : `[${o.source}] range ${p(o.startPrice)}-${p(o.endPrice)} "${o.label ?? ''}"`,
           )
           .join('; ');
+  const headerPrefix = [
+    ctx.market ? `market=${ctx.market}` : '',
+    ctx.providerId ? `provider=${ctx.providerId}` : '',
+    `symbol=${ctx.symbol}${ctx.displayName ? `(${ctx.displayName})` : ''}`,
+    `timeframe=${ctx.timeframe}`,
+  ]
+    .filter(Boolean)
+    .join(' ');
   return [
     '## CHART CONTEXT (deterministic, precomputed — do not recompute)',
-    `symbol=${ctx.symbol} timeframe=${ctx.timeframe} currentPrice=${p(ctx.currentPrice)} change24h=${ctx.priceChange24hPct === null ? 'NA' : fmt(ctx.priceChange24hPct, 2) + '%'} timeUtc=${ctx.timestampUtc}`,
+    `${headerPrefix} currentPrice=${p(ctx.currentPrice)} change24h=${ctx.priceChange24hPct === null ? 'NA' : fmt(ctx.priceChange24hPct, 2) + '%'} timeUtc=${ctx.timestampUtc}`,
     '### Indicators (last 3 bars, oldest→newest)',
     `EMA20=${ctx.indicators.ema20.map(p).join(',')}`,
     `EMA50=${ctx.indicators.ema50.map(p).join(',')}`,

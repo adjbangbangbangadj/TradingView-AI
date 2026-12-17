@@ -2,22 +2,41 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChat } from '@ai-sdk/react';
-import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls } from 'ai';
-import { AlertCircle, RotateCcw, Settings2 } from 'lucide-react';
+import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from 'ai';
+import { AlertCircle, BookOpen, MessageSquare, RotateCcw, Settings2 } from 'lucide-react';
 import { ByokSettingsModal } from './ByokSettingsModal';
 import { ChatInput } from './ChatInput';
 import { ChatMessageList } from './ChatMessageList';
 import { PersonaSelect } from './PersonaSelect';
 import { useChartController } from '@/components/chart/ChartControllerProvider';
-import { buildChartContext, serializeContext } from '@/lib/ai/contextSerializer';
+import { PlaybookManager } from '@/components/playbook/PlaybookManager';
+import { buildChartContext, serializeContext, type ChartContext } from '@/lib/ai/contextSerializer';
 import { ANALYZE_PROMPT } from '@/lib/ai/personas';
 import { executeChartTool, MAX_TOOL_STEPS, shouldAutoContinue } from '@/lib/ai/toolRuntime';
+import { retrievePlaybookContext } from '@/lib/playbook/retriever';
 import { useChartStore } from '@/lib/store/chartStore';
+import { useDataSourceStore } from '@/lib/store/dataSourceStore';
 import { useMarketStore } from '@/lib/store/marketStore';
+import { usePlaybookStore } from '@/lib/store/playbookStore';
 import { useSettingsStore } from '@/lib/store/settingsStore';
+
+function extractLastUserText(messages: readonly UIMessage[]): { id?: string; text: string } {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role === 'user') {
+      const text = m.parts
+        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n');
+      return { id: m.id, text };
+    }
+  }
+  return { text: '' };
+}
 
 export function CopilotSidebar() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'chat' | 'playbook'>('chat');
   const { getController } = useChartController();
 
   const chartReady = useChartStore((s) => s.ready);
@@ -25,22 +44,35 @@ export function CopilotSidebar() {
   const activeProfileId = useSettingsStore((s) => s.activeProfileId);
   const hasHydrated = useSettingsStore((s) => s.hasHydrated);
 
+  const playbookDocs = usePlaybookStore((s) => s.docs);
+  const hydratePlaybooks = usePlaybookStore((s) => s.hydrate);
+  const clearTurnCitations = usePlaybookStore((s) => s.clearTurnCitations);
+
+  useEffect(() => {
+    void hydratePlaybooks();
+  }, [hydratePlaybooks]);
+
+  const activePlaybookCount = playbookDocs.filter((d) => d.enabled).length;
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
 
-  const buildSnapshot = useCallback(() => {
+  const buildSnapshot = useCallback((): { ctx: ChartContext | null; text: string } => {
     const ctl = getController();
-    const { symbol, timeframe, priceChange24hPct } = useMarketStore.getState();
+    const { market, symbol, displayName, timeframe, priceChange24hPct } = useMarketStore.getState();
+    const providerId = useDataSourceStore.getState().getSourceForMarket(market).provider;
     const candles = ctl?.getCandles() ?? [];
-    if (candles.length === 0) return '';
+    if (candles.length === 0) return { ctx: null, text: '' };
     const ctx = buildChartContext({
+      market,
+      providerId,
       symbol,
+      displayName,
       timeframe,
       candles,
       overlays: ctl?.listOverlays() ?? [],
       priceChange24hPct,
     });
-    return serializeContext(ctx);
+    return { ctx, text: serializeContext(ctx) };
   }, [getController]);
 
   const transport = useMemo(
@@ -50,6 +82,17 @@ export function CopilotSidebar() {
         prepareSendMessagesRequest: ({ messages }) => {
           const settings = useSettingsStore.getState();
           const profile = settings.getActiveProfile();
+          const snapshot = buildSnapshot();
+          const lastUser = extractLastUserText(messages);
+          const retrieval = retrievePlaybookContext({
+            docs: usePlaybookStore.getState().docs,
+            userQuery: lastUser.text,
+            chartContext: snapshot.ctx,
+          });
+          if (lastUser.id && retrieval.allChunks.length > 0) {
+            usePlaybookStore.getState().setTurnCitations(lastUser.id, retrieval.allChunks);
+          }
+
           return {
             body: {
               messages,
@@ -62,7 +105,8 @@ export function CopilotSidebar() {
                   }
                 : undefined,
               personaPrompt: settings.getActivePersonaPrompt(),
-              chartContext: buildSnapshot(),
+              playbookContext: retrieval.promptBlock,
+              chartContext: snapshot.text,
             },
           };
         },
@@ -106,6 +150,7 @@ export function CopilotSidebar() {
       setSettingsOpen(true);
       return;
     }
+    setActiveTab('chat');
     clearError();
     void sendMessage({ text });
   };
@@ -119,67 +164,120 @@ export function CopilotSidebar() {
       className="flex h-full flex-col border-l border-slate-800/90 bg-[#0f1420] text-slate-200"
       data-testid="copilot-sidebar"
     >
-      {/* Top bar: BYOK profile + persona */}
+      {/* Top bar: Tab switch + BYOK profile */}
       <div className="space-y-2 border-b border-slate-800/90 bg-[#111622] p-2.5">
-        <div className="flex items-center justify-between gap-2">
+        {/* Sidebar Tabs: AI 对话 | 交易体系 */}
+        <div className="grid grid-cols-2 gap-1 rounded-md bg-slate-950 p-0.5 ring-1 ring-slate-800">
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
-            data-testid="open-byok-btn"
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-left text-xs transition hover:border-indigo-500/60"
+            onClick={() => setActiveTab('chat')}
+            data-testid="tab-chat"
+            className={`flex items-center justify-center gap-1.5 rounded py-1 text-xs font-semibold transition ${
+              activeTab === 'chat'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
           >
-            <Settings2 className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-medium text-slate-100">
-                {hasHydrated && activeProfile ? activeProfile.name : '配置 BYOK 模型'}
-              </div>
-              <div className="truncate font-mono text-[10px] text-slate-400">
-                {hasHydrated && activeProfile ? activeProfile.modelId : '点击设置 Base URL / Key'}
-              </div>
-            </div>
+            <MessageSquare className="h-3.5 w-3.5" />
+            AI 对话
           </button>
-
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                clearError();
-                setMessages([]);
-              }}
-              title="清空对话"
-              className="rounded-md border border-slate-800 bg-slate-900 p-2 text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('playbook')}
+            data-testid="tab-playbook"
+            className={`flex items-center justify-center gap-1.5 rounded py-1 text-xs font-semibold transition ${
+              activeTab === 'playbook'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            交易体系
+            {activePlaybookCount > 0 && (
+              <span
+                data-testid="active-playbook-badge"
+                className={`rounded-full px-1.5 text-[10px] font-bold ${
+                  activeTab === 'playbook'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-emerald-500/20 text-emerald-300'
+                }`}
+              >
+                {activePlaybookCount}
+              </span>
+            )}
+          </button>
         </div>
 
-        <PersonaSelect />
+        {activeTab === 'chat' && (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                data-testid="open-byok-btn"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-left text-xs transition hover:border-indigo-500/60"
+              >
+                <Settings2 className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium text-slate-100">
+                    {hasHydrated && activeProfile ? activeProfile.name : '配置 BYOK 模型'}
+                  </div>
+                  <div className="truncate font-mono text-[10px] text-slate-400">
+                    {hasHydrated && activeProfile ? activeProfile.modelId : '点击设置 Base URL / Key'}
+                  </div>
+                </div>
+              </button>
+
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearError();
+                    clearTurnCitations();
+                    setMessages([]);
+                  }}
+                  title="清空对话"
+                  className="rounded-md border border-slate-800 bg-slate-900 p-2 text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <PersonaSelect />
+          </>
+        )}
       </div>
 
-      {/* Messages */}
-      <ChatMessageList
-        messages={messages}
-        isStreaming={isStreaming}
-        onQuickAnalyze={handleQuickAnalyze}
-      />
+      {activeTab === 'playbook' ? (
+        <PlaybookManager />
+      ) : (
+        <>
+          {/* Messages */}
+          <ChatMessageList
+            messages={messages}
+            isStreaming={isStreaming}
+            onQuickAnalyze={handleQuickAnalyze}
+          />
 
-      {/* Error banner */}
-      {error && (
-        <div className="mx-2.5 mb-2 flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-950/60 px-2.5 py-2 text-[11px] text-rose-200">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-          <div className="min-w-0 flex-1 break-words">{error.message}</div>
-        </div>
+          {/* Error banner */}
+          {error && (
+            <div className="mx-2.5 mb-2 flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-950/60 px-2.5 py-2 text-[11px] text-rose-200">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <div className="min-w-0 flex-1 break-words">{error.message}</div>
+            </div>
+          )}
+
+          {/* Input */}
+          <ChatInput
+            disabled={!chartReady || !activeProfile}
+            isStreaming={isStreaming}
+            onSend={handleSend}
+            onStop={() => void stop()}
+            onQuickAnalyze={handleQuickAnalyze}
+          />
+        </>
       )}
-
-      {/* Input */}
-      <ChatInput
-        disabled={!chartReady || !activeProfile}
-        isStreaming={isStreaming}
-        onSend={handleSend}
-        onStop={() => void stop()}
-        onQuickAnalyze={handleQuickAnalyze}
-      />
 
       <ByokSettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </aside>

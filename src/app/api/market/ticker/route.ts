@@ -1,24 +1,47 @@
-import { isSymbol } from '@/lib/types';
+import { redactSecret } from '@/lib/ai/providerConfig';
+import { MarketProviderError } from '@/lib/market/adapter';
+import { resolveAdapter } from '@/lib/market/registry';
+import { isMarket, isProvider, isSymbol } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-const REST_BASE = (process.env.BINANCE_REST_BASE || 'https://data-api.binance.vision').replace(/\/+$/, '');
-
 export async function GET(req: Request) {
-  const symbol = new URL(req.url).searchParams.get('symbol');
-  if (!isSymbol(symbol)) return Response.json({ error: 'Invalid symbol' }, { status: 400 });
+  const url = new URL(req.url);
+  const marketParam = url.searchParams.get('market') ?? 'crypto';
+  const providerParam = url.searchParams.get('provider');
+  const symbol = url.searchParams.get('symbol');
+
+  if (!isMarket(marketParam) || !isSymbol(symbol)) {
+    return Response.json(
+      { code: 'INVALID_SYMBOL', message: '无效的市场或代码参数', provider: providerParam ?? 'binance' },
+      { status: 400 },
+    );
+  }
+
+  const provider = providerParam && isProvider(providerParam) ? providerParam : undefined;
+  const adapter = resolveAdapter(marketParam, provider);
+  const apiKey = req.headers.get('x-provider-key')?.trim() || undefined;
+  const customBaseUrl = req.headers.get('x-provider-url')?.trim() || undefined;
+
   try {
-    const res = await fetch(`${REST_BASE}/api/v3/ticker/24hr?symbol=${symbol}`, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
+    const snapshot = await adapter.fetchTicker({
+      symbol,
+      apiKey,
+      customBaseUrl,
+      signal: req.signal,
     });
-    if (!res.ok) return Response.json({ error: `Upstream ${res.status}` }, { status: 502 });
-    const j = (await res.json()) as { priceChangePercent?: string; lastPrice?: string };
-    return Response.json({
-      priceChangePercent: Number(j.priceChangePercent),
-      lastPrice: Number(j.lastPrice),
-    });
+    return Response.json(snapshot, { headers: { 'cache-control': 'no-store' } });
   } catch (e) {
-    return Response.json({ error: `Upstream unreachable: ${(e as Error).message}` }, { status: 502 });
+    if (e instanceof MarketProviderError) {
+      return Response.json(e.toPayload(apiKey), { status: e.httpStatus });
+    }
+    return Response.json(
+      {
+        code: 'UPSTREAM_ERROR',
+        message: redactSecret((e as Error).message || 'Upstream unreachable', apiKey),
+        provider: adapter.capabilities.providerId,
+      },
+      { status: 502 },
+    );
   }
 }

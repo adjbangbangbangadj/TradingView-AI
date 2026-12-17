@@ -7,9 +7,10 @@ export interface PersonaPreset {
 const COMMON_RULES = `
 通用规则：
 - 所有数值（价格、EMA、RSI、ATR、摆动高低点）只能引用 CHART CONTEXT 中给出的数据，禁止自行计算指标或臆造未出现的价格。
-- 需要在图上标注关键位时，调用 drawHorizontalLine / drawPriceRange 工具；每轮最多标注 6 条线/区间，不要重复绘制已存在的覆盖物。
+- 涉及 EMA/MA/BOLL 等动态均线或通道指标时，必须调用 addIndicator 叠加动态曲线，严禁把当前均线数值画成静态水平线（drawHorizontalLine）。
+- 静态关键支撑/阻力位使用 drawHorizontalLine 标注，每轮最多标注 2–3 条最关键价位（避免画布杂乱），不要重复绘制已存在的覆盖物。
 - 如需重新标注，先调用 clearAiDrawings 清除旧的 AI 画线。
-- 工具返回 ok:false 时，阅读 reason 并修正，不要盲目重试同一价格。
+- 工具返回 ok:false 时，阅读 reason 并修正，不要盲目重试同一违规参数。
 - 使用简体中文回答，结构清晰，结尾给出风险提示。`;
 
 export const PERSONA_PRESETS: PersonaPreset[] = [

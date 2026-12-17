@@ -53,7 +53,9 @@ export function isChartToolName(n: string): n is ChartToolName {
  */
 export const chartTools = {
   drawHorizontalLine: tool({
-    description: 'Draw a labeled horizontal price line (support, resistance, entry, stop-loss, take-profit) on the chart.',
+    description:
+      'Draw a labeled static horizontal price line (key support, resistance, entry, stop-loss, take-profit). ' +
+      'NEVER use this for dynamic moving averages/bands (EMA, MA, SMA, BOLL, VWAP) — use addIndicator instead. Limit to 2–3 most critical levels per turn.',
     inputSchema: drawHorizontalLineSchema,
   }),
   drawPriceRange: tool({
@@ -65,7 +67,8 @@ export const chartTools = {
     inputSchema: addIndicatorSchema,
   }),
   switchTimeframe: tool({
-    description: 'Switch the chart interval for multi-timeframe inspection. The next turn will contain the new context.',
+    description:
+      'Switch the chart interval for multi-timeframe inspection (note: CN A-shares support 15m, 1h, 1d only — not 4h). The next turn will contain the new context.',
     inputSchema: switchTimeframeSchema,
   }),
   clearAiDrawings: tool({

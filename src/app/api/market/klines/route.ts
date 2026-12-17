@@ -1,34 +1,54 @@
-import { isSymbol, isTimeframe } from '@/lib/types';
-import { parseKlines } from '@/lib/market/binanceRest';
+import { redactSecret } from '@/lib/ai/providerConfig';
+import { MarketProviderError } from '@/lib/market/adapter';
+import { resolveAdapter } from '@/lib/market/registry';
+import { isMarket, isProvider, isSymbol, isTimeframe } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-const REST_BASE = (process.env.BINANCE_REST_BASE || 'https://data-api.binance.vision').replace(/\/+$/, '');
-
 export async function GET(req: Request) {
   const url = new URL(req.url);
+  const marketParam = url.searchParams.get('market') ?? 'crypto';
+  const providerParam = url.searchParams.get('provider');
   const symbol = url.searchParams.get('symbol');
   const interval = url.searchParams.get('interval');
   const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit') ?? 500) || 500));
-  const endTime = url.searchParams.get('endTime');
+  const endTimeRaw = url.searchParams.get('endTime');
+  const endTime = endTimeRaw && /^\d+$/.test(endTimeRaw) ? Number(endTimeRaw) : undefined;
 
-  if (!isSymbol(symbol) || !isTimeframe(interval)) {
-    return Response.json({ error: 'Invalid symbol or interval' }, { status: 400 });
+  if (!isMarket(marketParam) || !isSymbol(symbol) || !isTimeframe(interval)) {
+    return Response.json(
+      { code: 'INVALID_SYMBOL', message: '无效的市场、代码或周期参数', provider: providerParam ?? 'binance' },
+      { status: 400 },
+    );
   }
 
-  const qs = new URLSearchParams({ symbol, interval, limit: String(limit) });
-  if (endTime && /^\d+$/.test(endTime)) qs.set('endTime', endTime);
+  const provider = providerParam && isProvider(providerParam) ? providerParam : undefined;
+  const adapter = resolveAdapter(marketParam, provider);
+  const apiKey = req.headers.get('x-provider-key')?.trim() || undefined;
+  const customBaseUrl = req.headers.get('x-provider-url')?.trim() || undefined;
 
   try {
-    const res = await fetch(`${REST_BASE}/api/v3/klines?${qs.toString()}`, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
+    const candles = await adapter.fetchKlines({
+      symbol,
+      timeframe: interval,
+      limit,
+      endTime,
+      apiKey,
+      customBaseUrl,
+      signal: req.signal,
     });
-    if (!res.ok) {
-      return Response.json({ error: `Upstream ${res.status}` }, { status: 502 });
-    }
-    return Response.json(parseKlines(await res.json()), { headers: { 'cache-control': 'no-store' } });
+    return Response.json(candles, { headers: { 'cache-control': 'no-store' } });
   } catch (e) {
-    return Response.json({ error: `Upstream unreachable: ${(e as Error).message}` }, { status: 502 });
+    if (e instanceof MarketProviderError) {
+      return Response.json(e.toPayload(apiKey), { status: e.httpStatus });
+    }
+    return Response.json(
+      {
+        code: 'UPSTREAM_ERROR',
+        message: redactSecret((e as Error).message || 'Upstream unreachable', apiKey),
+        provider: adapter.capabilities.providerId,
+      },
+      { status: 502 },
+    );
   }
 }
