@@ -1,13 +1,16 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Database, Eye, EyeOff, Loader2, Wifi, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Database, Eye, EyeOff, Loader2, Wifi, X, XCircle, Zap } from 'lucide-react';
 import { testMarketDataSource, type DataSourceTestResult } from '@/lib/market/client';
-import { useDataSourceStore } from '@/lib/store/dataSourceStore';
+import { useDataSourceStore, type UsStockProviderId } from '@/lib/store/dataSourceStore';
 import type { MarketType, ProviderId } from '@/lib/types';
 
 export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const usStockProvider = useDataSourceStore((s) => s.usStockProvider);
+  const finnhubApiKey = useDataSourceStore((s) => s.finnhubApiKey);
+  const alpacaApiKey = useDataSourceStore((s) => s.alpacaApiKey);
+  const alpacaApiSecret = useDataSourceStore((s) => s.alpacaApiSecret);
   const polygonApiKey = useDataSourceStore((s) => s.polygonApiKey);
   const cnAShareProvider = useDataSourceStore((s) => s.cnAShareProvider);
   const customBridgeUrl = useDataSourceStore((s) => s.customBridgeUrl);
@@ -15,12 +18,15 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   const setUsStockConfig = useDataSourceStore((s) => s.setUsStockConfig);
   const setCnAShareConfig = useDataSourceStore((s) => s.setCnAShareConfig);
 
-  const [usProv, setUsProv] = useState<'yahoo' | 'polygon'>(usStockProvider);
+  const [usProv, setUsProv] = useState<UsStockProviderId>(usStockProvider);
+  const [finnKey, setFinnKey] = useState(finnhubApiKey);
+  const [alpKey, setAlpKey] = useState(alpacaApiKey);
+  const [alpSecret, setAlpSecret] = useState(alpacaApiSecret);
   const [polyKey, setPolyKey] = useState(polygonApiKey);
   const [cnProv, setCnProv] = useState<'eastmoney' | 'custom_http'>(cnAShareProvider);
   const [bridgeUrl, setBridgeUrl] = useState(customBridgeUrl);
   const [bridgeKey, setBridgeKey] = useState(customBridgeKey);
-  const [showPolyKey, setShowPolyKey] = useState(false);
+  const [showKey, setShowKey] = useState(false);
 
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, DataSourceTestResult>>({});
@@ -29,19 +35,39 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   useEffect(() => {
     if (!open) return;
     setUsProv(usStockProvider);
+    setFinnKey(finnhubApiKey);
+    setAlpKey(alpacaApiKey);
+    setAlpSecret(alpacaApiSecret);
     setPolyKey(polygonApiKey);
     setCnProv(cnAShareProvider);
     setBridgeUrl(customBridgeUrl);
     setBridgeKey(customBridgeKey);
     setTestResults({});
     setSavedNotice(false);
-  }, [open, usStockProvider, polygonApiKey, cnAShareProvider, customBridgeUrl, customBridgeKey]);
+  }, [
+    open,
+    usStockProvider,
+    finnhubApiKey,
+    alpacaApiKey,
+    alpacaApiSecret,
+    polygonApiKey,
+    cnAShareProvider,
+    customBridgeUrl,
+    customBridgeKey,
+  ]);
 
   if (!open) return null;
 
   const runTest = async (
     slot: string,
-    params: { market: MarketType; provider: ProviderId; symbol: string; apiKey?: string; customBaseUrl?: string },
+    params: {
+      market: MarketType;
+      provider: ProviderId;
+      symbol: string;
+      apiKey?: string;
+      apiSecret?: string;
+      customBaseUrl?: string;
+    },
   ) => {
     setTestingKey(slot);
     try {
@@ -58,7 +84,13 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   };
 
   const handleSave = () => {
-    setUsStockConfig(usProv, polyKey);
+    setUsStockConfig({
+      provider: usProv,
+      finnhubApiKey: finnKey,
+      alpacaApiKey: alpKey,
+      alpacaApiSecret: alpSecret,
+      polygonApiKey: polyKey,
+    });
     setCnAShareConfig(cnProv, bridgeUrl, bridgeKey);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 1600);
@@ -84,7 +116,8 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
         <div className="min-w-0 flex-1 break-words">
           {r.ok ? (
             <span>
-              数据源可用 · 延迟 <strong>{r.latencyMs} ms</strong> · 获取 {r.barCount} 根日线（最新价 {r.lastPrice}）
+              数据源可用 · 延迟 <strong>{r.latencyMs} ms</strong> · 最新价 {r.lastPrice}
+              {r.barCount && r.barCount > 1 ? `（${r.barCount} 根日线）` : ''}
             </span>
           ) : (
             <span>
@@ -95,6 +128,21 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
       </div>
     );
   };
+
+  const usTestParams = () => ({
+    market: 'us_stock' as const,
+    provider: usProv,
+    symbol: 'AAPL',
+    apiKey:
+      usProv === 'finnhub'
+        ? finnKey
+        : usProv === 'alpaca'
+          ? alpKey
+          : usProv === 'polygon'
+            ? polyKey
+            : undefined,
+    apiSecret: usProv === 'alpaca' ? alpSecret : undefined,
+  });
 
   return (
     <div
@@ -111,7 +159,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
             <div>
               <h2 className="text-sm font-semibold text-slate-100">多市场数据源配置（BYOD）</h2>
               <p className="text-xs text-slate-400">
-                所有外部行情均经由本地 Next.js 代理转发；密钥仅存于本机浏览器 localStorage。
+                所有 REST 代理经本地 Next.js 转发；API Key 仅存于本机浏览器 localStorage。
               </p>
             </div>
           </div>
@@ -133,14 +181,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
               <button
                 type="button"
                 disabled={testingKey !== null}
-                onClick={() =>
-                  void runTest('us', {
-                    market: 'us_stock',
-                    provider: usProv,
-                    symbol: 'AAPL',
-                    apiKey: usProv === 'polygon' ? polyKey : undefined,
-                  })
-                }
+                onClick={() => void runTest('us', usTestParams())}
                 data-testid="test-ds-us"
                 className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 disabled:opacity-50"
               >
@@ -161,8 +202,41 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                 }`}
               >
                 <div className="font-semibold">Yahoo Finance</div>
-                <div className="text-[10px] opacity-75">免费零密钥（默认）</div>
+                <div className="text-[10px] opacity-75">免费零密钥（默认·轮询）</div>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setUsProv('finnhub')}
+                data-testid="ds-us-finnhub"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  usProv === 'finnhub'
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-1 font-semibold">
+                  Finnhub <Zap className="h-3 w-3 text-emerald-400" />
+                </div>
+                <div className="text-[10px] opacity-75">免费 Key · 实时逐笔 WS</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setUsProv('alpaca')}
+                data-testid="ds-us-alpaca"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  usProv === 'alpaca'
+                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-1 font-semibold">
+                  Alpaca IEX <Zap className="h-3 w-3 text-emerald-400" />
+                </div>
+                <div className="text-[10px] opacity-75">免费 Key+Secret · 历史+实时 WS</div>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setUsProv('polygon')}
@@ -174,16 +248,83 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                 }`}
               >
                 <div className="font-semibold">Polygon.io</div>
-                <div className="text-[10px] opacity-75">BYOD API Key（原生4h）</div>
+                <div className="text-[10px] opacity-75">BYOD Key（原生 4h）</div>
               </button>
             </div>
+
+            {usProv === 'finnhub' && (
+              <div className="mt-3 space-y-1.5">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-300">Finnhub API Key（免费注册获取）</span>
+                  <div className="relative">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={finnKey}
+                      onChange={(e) => setFinnKey(e.target.value)}
+                      data-testid="finnhub-key-input"
+                      placeholder="填入 Finnhub Token"
+                      className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-8 pl-3 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((v) => !v)}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400"
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </label>
+                <p className="text-[10px] text-slate-400">
+                  直连 <code className="text-emerald-300">wss://ws.finnhub.io</code> 实时成交推送并自动合成当前周期 K 线；历史 K 线在免费版下自动无缝回退 Yahoo 补齐。
+                </p>
+              </div>
+            )}
+
+            {usProv === 'alpaca' && (
+              <div className="mt-3 space-y-2">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-300">Alpaca API Key ID</span>
+                  <input
+                    type="text"
+                    value={alpKey}
+                    onChange={(e) => setAlpKey(e.target.value)}
+                    data-testid="alpaca-key-input"
+                    placeholder="PK..."
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-300">Alpaca Secret Key</span>
+                  <div className="relative">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={alpSecret}
+                      onChange={(e) => setAlpSecret(e.target.value)}
+                      data-testid="alpaca-secret-input"
+                      placeholder="填入 Alpaca Secret"
+                      className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-8 pl-3 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((v) => !v)}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400"
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </label>
+                <p className="text-[10px] text-slate-400">
+                  同时使用 Alpaca IEX 历史 K 线（原生支持 15m/1h/4h/1d）与 <code className="text-emerald-300">wss://stream.data.alpaca.markets/v2/iex</code> 实时逐笔流。
+                </p>
+              </div>
+            )}
 
             {usProv === 'polygon' && (
               <label className="mt-3 block">
                 <span className="mb-1 block text-[11px] text-slate-300">Polygon.io API Key</span>
                 <div className="relative">
                   <input
-                    type={showPolyKey ? 'text' : 'password'}
+                    type={showKey ? 'text' : 'password'}
                     value={polyKey}
                     onChange={(e) => setPolyKey(e.target.value)}
                     placeholder="填入 Polygon API Key"
@@ -191,10 +332,10 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPolyKey((v) => !v)}
+                    onClick={() => setShowKey((v) => !v)}
                     className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400"
                   >
-                    {showPolyKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   </button>
                 </div>
               </label>

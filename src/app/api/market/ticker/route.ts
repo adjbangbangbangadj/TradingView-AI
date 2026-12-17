@@ -21,24 +21,27 @@ export async function GET(req: Request) {
   const provider = providerParam && isProvider(providerParam) ? providerParam : undefined;
   const adapter = resolveAdapter(marketParam, provider);
   const apiKey = req.headers.get('x-provider-key')?.trim() || undefined;
+  const apiSecret = req.headers.get('x-provider-secret')?.trim() || undefined;
   const customBaseUrl = req.headers.get('x-provider-url')?.trim() || undefined;
 
   try {
     const snapshot = await adapter.fetchTicker({
       symbol,
       apiKey,
+      apiSecret,
       customBaseUrl,
       signal: req.signal,
     });
     return Response.json(snapshot, { headers: { 'cache-control': 'no-store' } });
   } catch (e) {
     if (e instanceof MarketProviderError) {
-      return Response.json(e.toPayload(apiKey), { status: e.httpStatus });
+      return Response.json(e.toPayload(apiKey, apiSecret), { status: e.httpStatus });
     }
+    const rawMsg = redactSecret(redactSecret((e as Error).message || 'Upstream unreachable', apiKey), apiSecret);
     return Response.json(
       {
         code: 'UPSTREAM_ERROR',
-        message: redactSecret((e as Error).message || 'Upstream unreachable', apiKey),
+        message: rawMsg,
         provider: adapter.capabilities.providerId,
       },
       { status: 502 },

@@ -11,6 +11,7 @@ const testBodySchema = z.object({
   provider: z.enum(PROVIDERS),
   symbol: z.string().min(1).max(20),
   apiKey: z.string().max(500).optional(),
+  apiSecret: z.string().max(500).optional(),
   customBaseUrl: z.string().max(500).optional(),
 });
 
@@ -35,17 +36,34 @@ export async function POST(req: Request) {
     );
   }
 
-  const { market, provider, symbol, apiKey, customBaseUrl } = parsed.data;
+  const { market, provider, symbol, apiKey, apiSecret, customBaseUrl } = parsed.data;
   const trimmedKey = apiKey?.trim() || undefined;
+  const trimmedSecret = apiSecret?.trim() || undefined;
   const adapter = resolveAdapter(market, provider);
   const started = Date.now();
 
   try {
+    if (adapter.capabilities.providerId === 'finnhub') {
+      const quote = await adapter.fetchTicker({
+        symbol,
+        apiKey: trimmedKey,
+        signal: AbortSignal.timeout(12_000),
+      });
+      return Response.json({
+        ok: true,
+        latencyMs: Date.now() - started,
+        provider: 'finnhub',
+        barCount: 1,
+        lastPrice: quote.lastPrice,
+      });
+    }
+
     const candles = await adapter.fetchKlines({
       symbol,
       timeframe: '1d',
       limit: 10,
       apiKey: trimmedKey,
+      apiSecret: trimmedSecret,
       customBaseUrl: customBaseUrl?.trim() || undefined,
       signal: AbortSignal.timeout(12_000),
     });
@@ -57,7 +75,10 @@ export async function POST(req: Request) {
       lastPrice: candles.at(-1)?.close,
     });
   } catch (e) {
-    const msg = e instanceof MarketProviderError ? e.toPayload(trimmedKey).message : redactSecret((e as Error).message, trimmedKey);
+    const msg =
+      e instanceof MarketProviderError
+        ? e.toPayload(trimmedKey, trimmedSecret).message
+        : redactSecret(redactSecret((e as Error).message, trimmedKey), trimmedSecret);
     return Response.json({
       ok: false,
       latencyMs: Date.now() - started,

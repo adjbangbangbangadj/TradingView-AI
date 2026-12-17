@@ -1,7 +1,15 @@
 export const MARKETS = ['crypto', 'us_stock', 'cn_a_share'] as const;
 export type MarketType = (typeof MARKETS)[number];
 
-export const PROVIDERS = ['binance', 'yahoo', 'polygon', 'eastmoney', 'custom_http'] as const;
+export const PROVIDERS = [
+  'binance',
+  'yahoo',
+  'finnhub',
+  'alpaca',
+  'polygon',
+  'eastmoney',
+  'custom_http',
+] as const;
 export type ProviderId = (typeof PROVIDERS)[number];
 
 export type RealtimeMode = 'ws' | 'poll' | 'eod';

@@ -39,7 +39,7 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
     label: '美股',
     shortLabel: 'US',
     defaultProvider: 'yahoo',
-    providers: ['yahoo', 'polygon'],
+    providers: ['yahoo', 'finnhub', 'alpaca', 'polygon'],
     supportedTimeframes: ['15m', '1h', '4h', '1d'],
     defaultSymbol: 'AAPL',
     placeholder: '输入代码如 TSLA',
@@ -73,6 +73,8 @@ export const PROVIDER_META: Record<
 > = {
   binance: { id: 'binance', name: 'Binance Public', market: 'crypto', realtimeMode: 'ws', requiresKey: false },
   yahoo: { id: 'yahoo', name: 'Yahoo Finance (免费默认)', market: 'us_stock', realtimeMode: 'poll', requiresKey: false },
+  finnhub: { id: 'finnhub', name: 'Finnhub (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
+  alpaca: { id: 'alpaca', name: 'Alpaca IEX (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
   polygon: { id: 'polygon', name: 'Polygon.io (BYOD Key)', market: 'us_stock', realtimeMode: 'poll', requiresKey: true },
   eastmoney: { id: 'eastmoney', name: '东方财富公开行情 (前复权)', market: 'cn_a_share', realtimeMode: 'poll', requiresKey: false },
   custom_http: { id: 'custom_http', name: '本地自定义 HTTP 桥接 (AkShare)', market: 'cn_a_share', realtimeMode: 'poll', requiresKey: false },

@@ -29,10 +29,12 @@ export class MarketProviderError extends Error {
     this.httpStatus = httpStatus;
   }
 
-  toPayload(secret?: string): MarketErrorPayload {
+  toPayload(secret?: string, extraSecret?: string): MarketErrorPayload {
+    let msg = redactSecret(this.message, secret);
+    if (extraSecret) msg = redactSecret(msg, extraSecret);
     return {
       code: this.code,
-      message: redactSecret(this.message, secret),
+      message: msg,
       provider: this.provider,
     };
   }
@@ -52,6 +54,7 @@ export interface FetchKlinesParams {
   limit: number;
   endTime?: number;
   apiKey?: string;
+  apiSecret?: string;
   customBaseUrl?: string;
   signal?: AbortSignal;
 }

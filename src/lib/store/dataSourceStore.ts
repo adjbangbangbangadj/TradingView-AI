@@ -4,20 +4,32 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { MarketType, ProviderId } from '../types';
 
+export type UsStockProviderId = 'yahoo' | 'finnhub' | 'alpaca' | 'polygon';
+
 export interface ActiveMarketSource {
   provider: ProviderId;
   apiKey?: string;
+  apiSecret?: string;
   customBaseUrl?: string;
 }
 
 interface DataSourceState {
-  usStockProvider: 'yahoo' | 'polygon';
+  usStockProvider: UsStockProviderId;
+  finnhubApiKey: string;
+  alpacaApiKey: string;
+  alpacaApiSecret: string;
   polygonApiKey: string;
   cnAShareProvider: 'eastmoney' | 'custom_http';
   customBridgeUrl: string;
   customBridgeKey: string;
   configVersion: number;
-  setUsStockConfig: (provider: 'yahoo' | 'polygon', polygonApiKey: string) => void;
+  setUsStockConfig: (opts: {
+    provider: UsStockProviderId;
+    finnhubApiKey?: string;
+    alpacaApiKey?: string;
+    alpacaApiSecret?: string;
+    polygonApiKey?: string;
+  }) => void;
   setCnAShareConfig: (provider: 'eastmoney' | 'custom_http', customBridgeUrl: string, customBridgeKey: string) => void;
   getSourceForMarket: (market: MarketType) => ActiveMarketSource;
 }
@@ -26,16 +38,22 @@ export const useDataSourceStore = create<DataSourceState>()(
   persist(
     (set, get) => ({
       usStockProvider: 'yahoo',
+      finnhubApiKey: '',
+      alpacaApiKey: '',
+      alpacaApiSecret: '',
       polygonApiKey: '',
       cnAShareProvider: 'eastmoney',
       customBridgeUrl: 'http://127.0.0.1:8000/klines',
       customBridgeKey: '',
       configVersion: 0,
 
-      setUsStockConfig: (usStockProvider, polygonApiKey) =>
+      setUsStockConfig: ({ provider, finnhubApiKey, alpacaApiKey, alpacaApiSecret, polygonApiKey }) =>
         set((s) => ({
-          usStockProvider,
-          polygonApiKey: polygonApiKey.trim(),
+          usStockProvider: provider,
+          finnhubApiKey: finnhubApiKey !== undefined ? finnhubApiKey.trim() : s.finnhubApiKey,
+          alpacaApiKey: alpacaApiKey !== undefined ? alpacaApiKey.trim() : s.alpacaApiKey,
+          alpacaApiSecret: alpacaApiSecret !== undefined ? alpacaApiSecret.trim() : s.alpacaApiSecret,
+          polygonApiKey: polygonApiKey !== undefined ? polygonApiKey.trim() : s.polygonApiKey,
           configVersion: s.configVersion + 1,
         })),
 
@@ -51,10 +69,20 @@ export const useDataSourceStore = create<DataSourceState>()(
         const s = get();
         if (market === 'crypto') return { provider: 'binance' };
         if (market === 'us_stock') {
-          return {
-            provider: s.usStockProvider,
-            ...(s.usStockProvider === 'polygon' && s.polygonApiKey ? { apiKey: s.polygonApiKey } : {}),
-          };
+          if (s.usStockProvider === 'finnhub') {
+            return { provider: 'finnhub', ...(s.finnhubApiKey ? { apiKey: s.finnhubApiKey } : {}) };
+          }
+          if (s.usStockProvider === 'alpaca') {
+            return {
+              provider: 'alpaca',
+              ...(s.alpacaApiKey ? { apiKey: s.alpacaApiKey } : {}),
+              ...(s.alpacaApiSecret ? { apiSecret: s.alpacaApiSecret } : {}),
+            };
+          }
+          if (s.usStockProvider === 'polygon') {
+            return { provider: 'polygon', ...(s.polygonApiKey ? { apiKey: s.polygonApiKey } : {}) };
+          }
+          return { provider: 'yahoo' };
         }
         return {
           provider: s.cnAShareProvider,
@@ -80,6 +108,9 @@ export const useDataSourceStore = create<DataSourceState>()(
       ),
       partialize: (s) => ({
         usStockProvider: s.usStockProvider,
+        finnhubApiKey: s.finnhubApiKey,
+        alpacaApiKey: s.alpacaApiKey,
+        alpacaApiSecret: s.alpacaApiSecret,
         polygonApiKey: s.polygonApiKey,
         cnAShareProvider: s.cnAShareProvider,
         customBridgeUrl: s.customBridgeUrl,

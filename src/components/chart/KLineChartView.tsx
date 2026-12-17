@@ -8,6 +8,7 @@ import { AI_GROUP_ID, registerAiOverlays } from '@/lib/chart/overlays';
 import { DEFAULT_WS_BASE, KlineStream } from '@/lib/market/binanceWs';
 import { getPrecisionForInstrument, isTimeframeSupported } from '@/lib/market/catalog';
 import { fetchMarketKlines, fetchMarketTicker } from '@/lib/market/client';
+import { UsStockWsStream } from '@/lib/market/usStockWs';
 import { useChartStore } from '@/lib/store/chartStore';
 import { useDataSourceStore } from '@/lib/store/dataSourceStore';
 import { useMarketStore } from '@/lib/store/marketStore';
@@ -97,6 +98,7 @@ export function KLineChartView() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const streamRef = useRef<KlineStream | null>(null);
+  const usStreamRef = useRef<UsStockWsStream | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const loadWaitersRef = useRef<Array<() => void>>([]);
   const mountedRef = useRef(true);
@@ -142,6 +144,10 @@ export function KLineChartView() {
         streamRef.current.close();
         streamRef.current = null;
       }
+      if (usStreamRef.current) {
+        usStreamRef.current.close();
+        usStreamRef.current = null;
+      }
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -181,6 +187,7 @@ export function KLineChartView() {
                 timeframe: tf,
                 limit: 500,
                 apiKey: src.apiKey,
+                apiSecret: src.apiSecret,
                 customBaseUrl: src.customBaseUrl,
                 signal,
               }),
@@ -189,6 +196,7 @@ export function KLineChartView() {
                 provider: src.provider,
                 symbol: sym,
                 apiKey: src.apiKey,
+                apiSecret: src.apiSecret,
                 customBaseUrl: src.customBaseUrl,
                 signal,
               }),
@@ -268,7 +276,55 @@ export function KLineChartView() {
           return;
         }
 
-        // Non-24/7 markets (US Stocks, CN A-Shares): polite 30s REST poll, never red WS error
+        // US Stocks real-time WebSocket (Finnhub / Alpaca IEX)
+        if (mkt === 'us_stock' && (src.provider === 'finnhub' || src.provider === 'alpaca') && src.apiKey) {
+          const usStream = new UsStockWsStream({
+            provider: src.provider,
+            symbol: sym,
+            timeframe: tf,
+            apiKey: src.apiKey,
+            apiSecret: src.apiSecret,
+            getSeedCandle: () => {
+              const last = chart.getDataList().at(-1);
+              return last
+                ? {
+                    timestamp: last.timestamp,
+                    open: last.open,
+                    high: last.high,
+                    low: last.low,
+                    close: last.close,
+                    volume: last.volume ?? 0,
+                  }
+                : null;
+            },
+            fetchLatest: (limit) =>
+              fetchMarketKlines({
+                market: 'us_stock',
+                provider: src.provider,
+                symbol: sym,
+                timeframe: tf,
+                limit,
+                apiKey: src.apiKey,
+                apiSecret: src.apiSecret,
+              }),
+            onStatus: (status) => {
+              if (mountedRef.current) useMarketStore.getState().setConnStatus(status);
+            },
+            onAuthError: (msg) => {
+              if (mountedRef.current) useMarketStore.getState().setErrorMessage(msg);
+            },
+            onCandle: (c) => {
+              if (!mountedRef.current) return;
+              useMarketStore.getState().setLastPrice(c.close);
+              callback(toKLineData(c));
+            },
+          });
+          usStreamRef.current = usStream;
+          usStream.connect();
+          return;
+        }
+
+        // Non-24/7 REST polling markets (Yahoo / Polygon / Eastmoney / Custom Bridge)
         pollTimerRef.current = setInterval(() => {
           void fetchMarketKlines({
             market: mkt,
@@ -277,6 +333,7 @@ export function KLineChartView() {
             timeframe: tf,
             limit: 3,
             apiKey: src.apiKey,
+            apiSecret: src.apiSecret,
             customBaseUrl: src.customBaseUrl,
           })
             .then((bars) => {
