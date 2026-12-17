@@ -1,6 +1,7 @@
 export interface StandaloneBundleReport {
   ok: boolean;
   standaloneDir: string;
+  tauriStageDir: string | null;
   serverJs: string;
   staticDir: string;
   undiciPaths: string[];
@@ -9,6 +10,8 @@ export interface StandaloneBundleReport {
 }
 
 export function findBundledUndiciPaths(standaloneDir: string): string[];
+
+export function assertNoSymlinks(rootDir: string): void;
 
 export function prepareStandaloneBundle(opts: {
   projectRoot: string;

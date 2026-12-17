@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager, RunEvent, Url};
 
 #[cfg(target_os = "windows")]
@@ -13,6 +14,22 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 struct StandaloneChild(Mutex<Option<Child>>);
+
+/// Strip Windows extended-length verbatim prefix (`\\?\C:\...` -> `C:\...`)
+/// so Node.js CommonJS / Next.js standalone `process.cwd()` & `__dirname` match cleanly.
+fn normalize_windows_path(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                if stripped.as_bytes().get(1) == Some(&b':') {
+                    return PathBuf::from(stripped);
+                }
+            }
+        }
+    }
+    path
+}
 
 fn allocate_free_loopback_port() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -25,24 +42,40 @@ fn allocate_free_loopback_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// Resolve the Node.js runtime executable:
+/// 1. `DESKTOP_NODE_PATH` environment override
+/// 2. Tauri NSIS `externalBin: ["binaries/node"]` installed location: `<exe_dir>/node.exe`
+///    (Tauri strips both `binaries/` and `-x86_64-pc-windows-msvc` when bundling for NSIS!)
+/// 3. `<resource_dir>/node.exe` or `<resource_dir>/binaries/node*.exe`
+/// 4. Fallback to `node.exe` / `node` on system PATH
 fn resolve_node_binary(resource_dir: &Path) -> PathBuf {
     if let Ok(explicit) = std::env::var("DESKTOP_NODE_PATH") {
-        let p = PathBuf::from(explicit);
+        let p = normalize_windows_path(PathBuf::from(explicit));
         if p.is_file() {
             return p;
         }
     }
 
-    let candidates = [
-        resource_dir.join("binaries").join("node.exe"),
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("node.exe"));
+            candidates.push(exe_dir.join("node-x86_64-pc-windows-msvc.exe"));
+            candidates.push(exe_dir.join("binaries").join("node.exe"));
+        }
+    }
+    candidates.push(resource_dir.join("node.exe"));
+    candidates.push(resource_dir.join("binaries").join("node.exe"));
+    candidates.push(
         resource_dir
             .join("binaries")
             .join("node-x86_64-pc-windows-msvc.exe"),
-        resource_dir.join("node.exe"),
-    ];
+    );
+
     for candidate in candidates {
-        if candidate.is_file() {
-            return candidate;
+        let clean = normalize_windows_path(candidate);
+        if clean.is_file() {
+            return clean;
         }
     }
 
@@ -53,23 +86,43 @@ fn resolve_node_binary(resource_dir: &Path) -> PathBuf {
     })
 }
 
-fn resolve_standalone_dir(resource_dir: &Path) -> Result<PathBuf, String> {
-    let bundled = resource_dir.join("standalone");
-    if bundled.join("server.js").is_file() {
-        return Ok(bundled);
+/// Resolve bundled `standalone/` directory across NSIS per-user/per-machine installs and local builds.
+fn resolve_standalone_dir(app: &AppHandle, resource_dir: &Path) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(resolved) = app.path().resolve("standalone", BaseDirectory::Resource) {
+        candidates.push(resolved);
     }
-    let local_dev_fallback = PathBuf::from("..").join(".next").join("standalone");
-    if local_dev_fallback.join("server.js").is_file() {
-        return Ok(local_dev_fallback);
+    candidates.push(resource_dir.join("standalone"));
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("standalone"));
+            candidates.push(exe_dir.join("resources").join("standalone"));
+        }
     }
+    candidates.push(PathBuf::from("standalone-dist"));
+    candidates.push(PathBuf::from("..").join(".next").join("standalone"));
+
+    for candidate in &candidates {
+        let clean = normalize_windows_path(candidate.clone());
+        if clean.join("server.js").is_file() {
+            return Ok(clean);
+        }
+    }
+
     Err(format!(
-        "Next.js standalone bundle not found at {}",
-        bundled.display()
+        "Next.js standalone bundle (server.js) not found under {}",
+        normalize_windows_path(resource_dir.to_path_buf()).display()
     ))
 }
 
-fn spawn_standalone_server(resource_dir: &Path, port: u16) -> Result<Child, String> {
-    let standalone_dir = resolve_standalone_dir(resource_dir)?;
+fn spawn_standalone_server(
+    app: &AppHandle,
+    resource_dir: &Path,
+    port: u16,
+) -> Result<Child, String> {
+    let standalone_dir = resolve_standalone_dir(app, resource_dir)?;
     let entry_file = if standalone_dir.join("desktop-entry.cjs").is_file() {
         standalone_dir.join("desktop-entry.cjs")
     } else {
@@ -167,10 +220,10 @@ fn terminate_standalone_child(app: &AppHandle) {
 
 fn report_startup_error(app: &AppHandle, message: &str) {
     if let Some(win) = app.get_webview_window("main") {
-        let escaped = serde_json::to_string(message).unwrap_or_else(|_| "\"Startup failed\"".into());
-        let js = format!(
-            "if (window.__showStartupError) {{ window.__showStartupError({escaped}); }}"
-        );
+        let escaped =
+            serde_json::to_string(message).unwrap_or_else(|_| "\"Startup failed\"".into());
+        let js =
+            format!("if (window.__showStartupError) {{ window.__showStartupError({escaped}); }}");
         let _ = win.eval(&js);
     }
 }
@@ -198,7 +251,7 @@ pub fn run() {
                 }
             };
 
-            match spawn_standalone_server(&resource_dir, port) {
+            match spawn_standalone_server(&handle, &resource_dir, port) {
                 Ok(child) => {
                     if let Ok(mut guard) = handle.state::<StandaloneChild>().0.lock() {
                         *guard = Some(child);

@@ -48,11 +48,13 @@ describe('/api/health & Next.js standalone desktop packaging layout', () => {
     const staticSrc = path.join(root, '.next', 'static', 'chunks');
     const scriptsDir = path.join(root, 'scripts');
     const undiciSrc = path.join(root, 'node_modules', 'undici');
+    const srcTauriDir = path.join(root, 'src-tauri');
 
     fs.mkdirSync(standaloneDir, { recursive: true });
     fs.mkdirSync(staticSrc, { recursive: true });
     fs.mkdirSync(scriptsDir, { recursive: true });
     fs.mkdirSync(undiciSrc, { recursive: true });
+    fs.mkdirSync(srcTauriDir, { recursive: true });
 
     fs.writeFileSync(path.join(standaloneDir, 'server.js'), '// standalone server');
     fs.writeFileSync(path.join(staticSrc, 'app.js'), 'console.log("chunk")');
@@ -68,6 +70,16 @@ describe('/api/health & Next.js standalone desktop packaging layout', () => {
     expect(report.hasDesktopEntry).toBe(true);
     expect(
       fs.existsSync(path.join(standaloneDir, '.next', 'static', 'chunks', 'app.js')),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(srcTauriDir, 'standalone-dist', '.next', 'static', 'chunks', 'app.js'),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(srcTauriDir, 'standalone-dist', 'node_modules', 'undici', 'package.json'),
+      ),
     ).toBe(true);
     expect(report.undiciPaths.length).toBeGreaterThanOrEqual(1);
 

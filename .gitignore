@@ -6,7 +6,8 @@ next-env.d.ts
 .env*.local
 coverage/
 
-# Tauri v2 build artifacts & on-demand Node LTS sidecar binaries (never commit node.exe!)
+# Tauri v2 build artifacts, staged standalone resources & on-demand Node LTS sidecar binaries (never commit node.exe!)
 src-tauri/target/
 src-tauri/gen/
 src-tauri/binaries/
+src-tauri/standalone-dist/

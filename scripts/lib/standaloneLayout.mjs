@@ -3,9 +3,9 @@ import net from 'node:net';
 import path from 'node:path';
 
 /**
- * Locate bundled `undici` directories inside `.next/standalone`:
- * accepts both standard `.next/standalone/node_modules/undici` AND Turbopack external
- * hashed packages `.next/standalone/.next/node_modules/undici-*`.
+ * Locate bundled `undici` directories inside a standalone bundle directory:
+ * accepts both standard `<dir>/node_modules/undici` AND Turbopack external
+ * hashed packages `<dir>/.next/node_modules/undici-*`.
  */
 export function findBundledUndiciPaths(standaloneDir) {
   const found = [];
@@ -30,7 +30,7 @@ export function findBundledUndiciPaths(standaloneDir) {
 
 /**
  * Copy a directory recursively, dereferencing symlinks/junctions so the resulting
- * `.next/standalone` bundle is 100% self-contained and portable across machines.
+ * standalone bundle is 100% self-contained and portable across Windows machines.
  */
 function copyDirDereference(srcDir, destDir) {
   fs.mkdirSync(path.dirname(destDir), { recursive: true });
@@ -42,17 +42,45 @@ function copyDirDereference(srcDir, destDir) {
 }
 
 /**
- * Prepare and/or verify the Next.js `output: 'standalone'` directory for Tauri v2 packaging:
+ * Recursively verify that a directory contains zero unresolved symlinks or Windows junctions
+ * (which could otherwise be skipped by Tauri's WalkDir / NSIS packager).
+ */
+export function assertNoSymlinks(rootDir) {
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Unresolved symlink/junction detected in standalone bundle: ${full}`);
+      }
+      if (stat.isDirectory()) {
+        stack.push(full);
+      }
+    }
+  }
+}
+
+/**
+ * Prepare and/or verify the Next.js `output: 'standalone'` directory for both local execution
+ * AND Tauri v2 Windows NSIS packaging:
  * 1. Copies `.next/static` -> `.next/standalone/.next/static`
  * 2. Copies `public/` -> `.next/standalone/public` (gracefully skipped if `public/` does not exist)
  * 3. Copies `scripts/standalone-entry.cjs` -> `.next/standalone/desktop-entry.cjs`
- * 4. Ensures `undici` is physically materialized (dereferencing any Windows Turbopack junctions)
- *    for proxy-aware `/api/market/stream` WS/SSE relays.
+ * 4. Materializes `undici` (dereferencing any Windows Turbopack NTFS junctions)
+ * 5. Mirrors the clean, junction-free bundle to `src-tauri/standalone-dist/` when `src-tauri/` exists
+ *    so `tauri.conf.json` maps `"standalone-dist/": "standalone/"` directly without `../.next` parent
+ *    or leading-dot source path quirks on Windows.
  */
 export function prepareStandaloneBundle({ projectRoot, verifyOnly = false }) {
   const nextDir = path.join(projectRoot, '.next');
   const standaloneDir = path.join(nextDir, 'standalone');
   const serverJs = path.join(standaloneDir, 'server.js');
+  const srcTauriDir = path.join(projectRoot, 'src-tauri');
+  const tauriStageDir = fs.existsSync(srcTauriDir)
+    ? path.join(srcTauriDir, 'standalone-dist')
+    : null;
 
   if (!fs.existsSync(serverJs)) {
     throw new Error(
@@ -84,7 +112,10 @@ export function prepareStandaloneBundle({ projectRoot, verifyOnly = false }) {
     // Ensure undici is physically copied (not a broken junction) for both standard & Turbopack hashed paths
     const rootUndici = path.join(projectRoot, 'node_modules', 'undici');
     const standaloneUndici = path.join(standaloneDir, 'node_modules', 'undici');
-    if (fs.existsSync(path.join(rootUndici, 'package.json')) && !fs.existsSync(path.join(standaloneUndici, 'package.json'))) {
+    if (
+      fs.existsSync(path.join(rootUndici, 'package.json')) &&
+      !fs.existsSync(path.join(standaloneUndici, 'package.json'))
+    ) {
       copyDirDereference(rootUndici, standaloneUndici);
     }
 
@@ -105,6 +136,12 @@ export function prepareStandaloneBundle({ projectRoot, verifyOnly = false }) {
         }
       }
     }
+
+    // Stage clean, dereferenced bundle inside `src-tauri/standalone-dist/` for Tauri NSIS bundler
+    if (tauriStageDir) {
+      fs.rmSync(tauriStageDir, { recursive: true, force: true });
+      copyDirDereference(standaloneDir, tauriStageDir);
+    }
   }
 
   if (!fs.existsSync(destStaticDir) || fs.readdirSync(destStaticDir).length === 0) {
@@ -118,12 +155,29 @@ export function prepareStandaloneBundle({ projectRoot, verifyOnly = false }) {
     );
   }
 
+  // When src-tauri exists, verify the Tauri staged directory is also complete and 100% symlink-free
+  if (tauriStageDir) {
+    const stagedServerJs = path.join(tauriStageDir, 'server.js');
+    const stagedStaticDir = path.join(tauriStageDir, '.next', 'static');
+    if (!fs.existsSync(stagedServerJs)) {
+      throw new Error(`Tauri staged standalone server.js missing at ${stagedServerJs}`);
+    }
+    if (!fs.existsSync(stagedStaticDir) || fs.readdirSync(stagedStaticDir).length === 0) {
+      throw new Error(`Tauri staged .next/static missing or empty at ${stagedStaticDir}`);
+    }
+    if (findBundledUndiciPaths(tauriStageDir).length === 0) {
+      throw new Error(`Tauri staged bundle missing "undici" at ${tauriStageDir}`);
+    }
+    assertNoSymlinks(tauriStageDir);
+  }
+
   const hasPublic = fs.existsSync(destPublicDir);
   const hasDesktopEntry = fs.existsSync(destEntry);
 
   return {
     ok: true,
     standaloneDir,
+    tauriStageDir,
     serverJs,
     staticDir: destStaticDir,
     undiciPaths,

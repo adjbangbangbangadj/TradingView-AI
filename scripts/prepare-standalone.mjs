@@ -12,6 +12,9 @@ try {
     JSON.stringify(
       {
         serverJs: path.relative(projectRoot, report.serverJs),
+        tauriStageDir: report.tauriStageDir
+          ? path.relative(projectRoot, report.tauriStageDir)
+          : null,
         staticDir: path.relative(projectRoot, report.staticDir),
         undici: report.undiciPaths.map((p) => path.relative(projectRoot, p)),
         hasPublic: report.hasPublic,
