@@ -5,15 +5,23 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node scripts/prepare-standalone.mjs",
+    "build:next": "next build",
+    "verify:standalone": "node scripts/prepare-standalone.mjs --verify-only",
     "start": "next start",
+    "start:standalone": "node scripts/run-standalone.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "tauri:fetch-node": "node scripts/fetch-node-sidecar.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.106",
     "@ai-sdk/react": "^4.0.203",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "ai": "^7.1.7",
     "klinecharts": "^10.1.1",
     "lucide-react": "^1.93.0",
@@ -27,6 +35,7 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
+    "@tauri-apps/cli": "2.13.1",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",

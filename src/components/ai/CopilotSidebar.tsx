@@ -3,21 +3,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from 'ai';
-import { AlertCircle, BookOpen, MessageSquare, RotateCcw, Settings2 } from 'lucide-react';
+import { AlertCircle, BookOpen, MessageSquare, Plug, RotateCcw, Settings2 } from 'lucide-react';
 import { ByokSettingsModal } from './ByokSettingsModal';
 import { ChatInput } from './ChatInput';
 import { ChatMessageList } from './ChatMessageList';
+import { McpToolboxModal } from './McpToolboxModal';
 import { PersonaSelect } from './PersonaSelect';
 import { useChartController } from '@/components/chart/ChartControllerProvider';
 import { PlaybookManager } from '@/components/playbook/PlaybookManager';
 import { buildChartContext, serializeContext, type ChartContext } from '@/lib/ai/contextSerializer';
 import { ANALYZE_PROMPT, MTF_DIAGNOSE_PROMPT, REVIEW_DRAWINGS_PROMPT } from '@/lib/ai/personas';
-import { executeChartTool, MAX_TOOL_STEPS, shouldAutoContinue } from '@/lib/ai/toolRuntime';
+import {
+  executeChartTool,
+  resolveMaxToolSteps,
+  shouldAutoContinue,
+  shouldClientHandleToolCall,
+} from '@/lib/ai/toolRuntime';
 import { mtfCacheKey, serializeMtfDigest } from '@/lib/market/mtf';
+import { MCP_CLIENT_HEADER, MCP_CLIENT_HEADER_VALUE } from '@/lib/mcp/types';
 import { retrievePlaybookContext } from '@/lib/playbook/retriever';
 import { useChartStore } from '@/lib/store/chartStore';
 import { useDataSourceStore } from '@/lib/store/dataSourceStore';
 import { useMarketStore } from '@/lib/store/marketStore';
+import { useMcpStore } from '@/lib/store/mcpStore';
 import { useMtfStore } from '@/lib/store/mtfStore';
 import { usePlaybookStore } from '@/lib/store/playbookStore';
 import { useSettingsStore } from '@/lib/store/settingsStore';
@@ -38,6 +46,7 @@ function extractLastUserText(messages: readonly UIMessage[]): { id?: string; tex
 
 export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: number }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'chat' | 'playbook'>('chat');
   const { getController } = useChartController();
 
@@ -51,9 +60,18 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
   const hydratePlaybooks = usePlaybookStore((s) => s.hydrate);
   const clearTurnCitations = usePlaybookStore((s) => s.clearTurnCitations);
 
+  const hydrateMcp = useMcpStore((s) => s.hydrate);
+  const activeMcpToolCount = useMcpStore((s) => {
+    const { servers, localMcpEnabled } = s;
+    return servers
+      .filter((srv) => srv.config.enabled && (srv.config.transport !== 'stdio' || localMcpEnabled))
+      .reduce((sum, srv) => sum + srv.tools.filter((t) => t.enabled).length, 0);
+  });
+
   useEffect(() => {
     void hydratePlaybooks();
-  }, [hydratePlaybooks]);
+    void hydrateMcp();
+  }, [hydratePlaybooks, hydrateMcp]);
 
   const activePlaybookCount = playbookDocs.filter((d) => d.enabled).length;
   const activeProfile =
@@ -118,23 +136,30 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
               ? serializeMtfDigest(mtfSnap, timeframe)
               : '';
 
-          return {
-            body: {
-              messages,
-              profile: profile
-                ? {
-                    baseUrl: profile.baseUrl,
-                    apiKey: profile.apiKey || undefined,
-                    modelId: profile.modelId,
-                    temperature: profile.temperature,
-                  }
-                : undefined,
-              personaPrompt: settings.getActivePersonaPrompt(),
-              playbookContext: retrieval.promptBlock,
-              mtfContext,
-              chartContext: snapshot.text,
-            },
-          };
+            const mcpState = useMcpStore.getState();
+
+            return {
+              headers: {
+                [MCP_CLIENT_HEADER]: MCP_CLIENT_HEADER_VALUE,
+              },
+              body: {
+                messages,
+                profile: profile
+                  ? {
+                      baseUrl: profile.baseUrl,
+                      apiKey: profile.apiKey || undefined,
+                      modelId: profile.modelId,
+                      temperature: profile.temperature,
+                    }
+                  : undefined,
+                personaPrompt: settings.getActivePersonaPrompt(),
+                playbookContext: retrieval.promptBlock,
+                mtfContext,
+                chartContext: snapshot.text,
+                mcpServers: mcpState.getActiveBundles(),
+                blockPrivateMcpHosts: mcpState.blockPrivateHosts,
+              },
+            };
         },
       }),
     [buildSnapshot],
@@ -148,9 +173,13 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
     useChat({
       transport,
       sendAutomaticallyWhen: ({ messages: msgs }) =>
-        shouldAutoContinue(msgs, lastAssistantMessageIsCompleteWithToolCalls, MAX_TOOL_STEPS),
+        shouldAutoContinue(
+          msgs,
+          lastAssistantMessageIsCompleteWithToolCalls,
+          resolveMaxToolSteps(useMcpStore.getState().getActiveToolCount()),
+        ),
       onToolCall: ({ toolCall }) => {
-        if (toolCall.dynamic) return;
+        if (!shouldClientHandleToolCall(toolCall)) return;
         const name = toolCall.toolName;
         const id = toolCall.toolCallId;
         const input = toolCall.input;
@@ -284,6 +313,25 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
                 </div>
               </button>
 
+              <button
+                type="button"
+                onClick={() => setMcpModalOpen(true)}
+                data-testid="open-mcp-btn"
+                title="配置 MCP 外部工具箱（财经新闻 / 财报 / 外部因子）"
+                className="flex shrink-0 items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-2 text-xs font-medium text-slate-300 transition hover:border-cyan-500/60 hover:text-cyan-200"
+              >
+                <Plug className="h-3.5 w-3.5 text-cyan-400" />
+                <span>MCP</span>
+                {activeMcpToolCount > 0 && (
+                  <span
+                    data-testid="active-mcp-badge"
+                    className="rounded-full bg-cyan-500/20 px-1.5 text-[10px] font-bold text-cyan-300"
+                  >
+                    {activeMcpToolCount}
+                  </span>
+                )}
+              </button>
+
               {messages.length > 0 && (
                 <button
                   type="button"
@@ -339,6 +387,7 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
       )}
 
       <ByokSettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <McpToolboxModal open={mcpModalOpen} onClose={() => setMcpModalOpen(false)} />
     </aside>
   );
 }

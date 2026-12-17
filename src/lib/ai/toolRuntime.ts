@@ -3,8 +3,16 @@ import { isChartToolName, TOOL_SCHEMAS } from './tools';
 import type { ChartController, ToolReceipt } from '../chart/controller';
 import { executeLocalBacktest, runAndMountCustomIndicator } from '../sandbox/runner';
 
-/** Max model→tool→model round trips the browser will auto-continue within one user turn. */
-export const MAX_TOOL_STEPS = 5;
+/** Base max model→tool→model round trips when only built-in chart/sandbox tools are active. */
+export const BASE_MAX_TOOL_STEPS = 5;
+export const MAX_TOOL_STEPS = BASE_MAX_TOOL_STEPS;
+
+/** Elevated step cap when external MCP tools are active (hybrid MCP + chart tool chains). */
+export const MCP_MAX_TOOL_STEPS = 8;
+
+export function resolveMaxToolSteps(activeMcpToolCount: number): number {
+  return activeMcpToolCount > 0 ? MCP_MAX_TOOL_STEPS : BASE_MAX_TOOL_STEPS;
+}
 
 /** Number of LLM steps (request round trips) inside the latest assistant message. */
 export function countAssistantSteps(messages: readonly UIMessage[]): number {
@@ -12,6 +20,33 @@ export function countAssistantSteps(messages: readonly UIMessage[]): number {
   if (!last || last.role !== 'assistant') return 0;
   const steps = last.parts.filter((p) => p.type === 'step-start').length;
   return Math.max(steps, 1);
+}
+
+/**
+ * Compute remaining server-side `isStepCount(...)` budget for the current HTTP request
+ * so multi-request hybrid (server MCP + browser chart) turns never inflate beyond the total cap.
+ */
+export function computeRemainingStepBudget(
+  messages: readonly UIMessage[],
+  activeMcpToolCount: number,
+): number {
+  const cap = resolveMaxToolSteps(activeMcpToolCount);
+  const last = messages.at(-1);
+  const prior = last?.role === 'assistant' ? countAssistantSteps(messages) : 0;
+  return Math.max(1, cap - prior);
+}
+
+/**
+ * Whitelist guard for browser `useChat.onToolCall`:
+ * returns true ONLY for built-in non-dynamic browser chart/sandbox tools, preventing the
+ * browser from ever sending a bogus error receipt for server-executed `mcp__*` tools.
+ */
+export function shouldClientHandleToolCall(toolCall: {
+  toolName: string;
+  dynamic?: boolean;
+}): boolean {
+  if (toolCall.dynamic) return false;
+  return isChartToolName(toolCall.toolName);
 }
 
 /**
