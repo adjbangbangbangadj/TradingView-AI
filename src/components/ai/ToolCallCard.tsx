@@ -1,6 +1,6 @@
 'use client';
 
-import { CheckCircle2, Clock, Layers, Minus, Square, Trash2, Wrench, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Code2, FlaskConical, Layers, Minus, Square, Trash2, Wrench, XCircle } from 'lucide-react';
 import type { ToolReceipt } from '@/lib/chart/controller';
 
 interface ToolCallCardProps {
@@ -17,6 +17,8 @@ const TOOL_LABELS: Record<string, string> = {
   addIndicator: '添加/更新指标',
   switchTimeframe: '切换图表周期',
   clearAiDrawings: '清除 AI 画线',
+  createCustomIndicator: '创建自定义指标',
+  runBacktest: '本地策略回测',
 };
 
 function summarizeInput(toolName: string, input: unknown): string {
@@ -33,6 +35,10 @@ function summarizeInput(toolName: string, input: unknown): string {
     }
     case 'switchTimeframe':
       return String(obj.timeframe ?? '');
+    case 'createCustomIndicator':
+      return `${obj.name ?? obj.id ?? ''} (${obj.pane === 'main' ? '主图' : '副图'})`.trim();
+    case 'runBacktest':
+      return String(obj.name ?? '策略回测');
     default:
       return '';
   }
@@ -49,6 +55,10 @@ function ToolIcon({ name }: { name: string }) {
       return <Layers className={cls} />;
     case 'clearAiDrawings':
       return <Trash2 className={cls} />;
+    case 'createCustomIndicator':
+      return <Code2 className={cls} />;
+    case 'runBacktest':
+      return <FlaskConical className={cls} />;
     default:
       return <Wrench className={cls} />;
   }

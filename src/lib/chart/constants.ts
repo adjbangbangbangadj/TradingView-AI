@@ -2,10 +2,12 @@ import type { MarketType, Timeframe } from '../types';
 
 export const AI_GROUP_ID = 'ai_overlay';
 export const USER_GROUP_ID = 'user_overlay';
+export const BACKTEST_GROUP_ID = 'backtest_overlay';
 
 export const AI_LINE_OVERLAY = 'aiPriceLine';
 export const AI_RANGE_OVERLAY = 'aiPriceRange';
 export const USER_RECT_OVERLAY = 'userRect';
+export const BACKTEST_SIGNAL_OVERLAY = 'backtestSignal';
 
 export type DrawingToolId = 'pointer' | 'hline' | 'segment' | 'ray' | 'rect' | 'fib';
 
@@ -33,4 +35,10 @@ export interface AiOverlayExtend {
   market?: MarketType;
   symbol?: string;
   timeframe?: Timeframe;
+}
+
+export interface BacktestSignalExtend {
+  side: 'BUY' | 'SELL';
+  label: string;
+  price?: number;
 }

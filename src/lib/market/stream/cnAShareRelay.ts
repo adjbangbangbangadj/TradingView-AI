@@ -96,11 +96,45 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
       const res = await fetch(url, {
         headers: { ...EM_HEADERS, Connection: 'close' },
         cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
       });
-      if (!res.ok || closed) return;
-      const q = parseEastmoneyPushData(await res.json());
-      if (q) emitQuote(q);
+      if (res.ok && !closed) {
+        const q = parseEastmoneyPushData(await res.json());
+        if (q) {
+          emitQuote(q);
+          return;
+        }
+      }
+    } catch {
+      /* fall back to Tencent Finance snapshot below */
+    }
+    if (closed) return;
+    try {
+      const mapped = mapAShareSecid(sym);
+      const qqSym = `${mapped.exchange.toLowerCase()}${mapped.secid.split('.')[1]!}`;
+      const qqRes = await fetch(
+        `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=${encodeURIComponent(qqSym)},m15,,1`,
+        {
+          headers: { 'User-Agent': EM_HEADERS['User-Agent'] },
+          cache: 'no-store',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+        },
+      );
+      if (!qqRes.ok || closed) return;
+      const body = (await qqRes.json()) as {
+        data?: Record<string, { qt?: Record<string, string[]> }>;
+      };
+      const qt = body.data?.[qqSym]?.qt?.[qqSym];
+      const price = qt?.[3] ? Number(qt[3]) : Number.NaN;
+      const dayVol = qt?.[6] ? Number(qt[6]) : undefined;
+      const pct = qt?.[32] ? Number(qt[32]) : undefined;
+      if (Number.isFinite(price) && price > 0) {
+        emitQuote({
+          price,
+          ...(dayVol !== undefined && Number.isFinite(dayVol) && dayVol >= 0 ? { dayVolume: dayVol } : {}),
+          ...(pct !== undefined && Number.isFinite(pct) ? { priceChangePercent: pct } : {}),
+        });
+      }
     } catch {
       /* keep polling */
     }

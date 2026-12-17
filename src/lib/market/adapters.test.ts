@@ -130,6 +130,43 @@ describe('Eastmoney A-share adapter', () => {
     expect(requestedUrl).toContain('secid=1.600519');
     expect(requestedUrl).toContain('fqt=1');
   });
+
+  it('seamlessly falls back to Tencent Finance when Eastmoney drops socket (UND_ERR_SOCKET)', async () => {
+    const socketErr = Object.assign(new TypeError('fetch failed'), {
+      cause: { code: 'UND_ERR_SOCKET' },
+    });
+    const spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(socketErr)
+      .mockRejectedValueOnce(socketErr)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              sh600519: {
+                m60: [['202612171500', '1506.81', '1512.00', '1513.14', '1506.06', '7590.00']],
+                qt: { sh600519: ['1', '贵州茅台', '600519', '1512.00'] },
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const candles = await eastmoneyAdapter.fetchKlines({ symbol: '600519', timeframe: '1h', limit: 10 });
+    expect(candles).toEqual([
+      {
+        timestamp: Date.parse('2026-12-17T15:00:00+08:00'),
+        open: 1506.81,
+        high: 1513.14,
+        low: 1506.06,
+        close: 1512,
+        volume: 7590,
+      },
+    ]);
+    expect(String(spy.mock.calls[2]![0])).toContain('ifzq.gtimg.cn');
+  });
 });
 
 describe('Polygon & Custom HTTP Bridge + key redaction', () => {

@@ -3,8 +3,10 @@ import type { UIMessage } from 'ai';
 import {
   addIndicatorSchema,
   clearAiDrawingsSchema,
+  createCustomIndicatorSchema,
   drawHorizontalLineSchema,
   drawPriceRangeSchema,
+  runBacktestSchema,
   switchTimeframeSchema,
 } from './tools';
 import { countAssistantSteps, executeChartTool, MAX_TOOL_STEPS, shouldAutoContinue } from './toolRuntime';
@@ -30,6 +32,45 @@ describe('tool Zod schemas', () => {
     expect(switchTimeframeSchema.safeParse({ timeframe: '5m' }).success).toBe(false);
     expect(clearAiDrawingsSchema.safeParse({}).success).toBe(true);
   });
+
+  it('validates createCustomIndicator and runBacktest schemas', () => {
+    expect(
+      createCustomIndicatorSchema.safeParse({
+        id: 'ema_diff',
+        name: 'EMA Diff',
+        shortName: 'EMADIFF',
+        pane: 'sub',
+        figures: [{ key: 'diff', title: 'DIFF', type: 'bar' }],
+        code: 'return candles.map(() => ({ diff: 1 }));',
+      }).success,
+    ).toBe(true);
+    expect(
+      createCustomIndicatorSchema.safeParse({
+        id: 'bad id!',
+        name: 'Bad',
+        shortName: 'BAD',
+        figures: [],
+        code: 'short',
+      }).success,
+    ).toBe(false);
+    expect(
+      runBacktestSchema.safeParse({
+        name: 'EMA Cross',
+        code: 'return candles.map(() => "HOLD");',
+        initialCapital: 10000,
+        feeBps: 10,
+        slippageBps: 5,
+        barLimit: 500,
+      }).success,
+    ).toBe(true);
+    expect(
+      runBacktestSchema.safeParse({
+        name: 'Bad',
+        code: 'x',
+        barLimit: 9999,
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe('toolRuntime', () => {
@@ -50,6 +91,12 @@ describe('toolRuntime', () => {
     clearUserDrawings: vi.fn(() => ({ ok: true as const })),
     listUserDrawings: vi.fn(() => []),
     restoreUserDrawings: vi.fn(() => 0),
+    mountCustomIndicator: vi.fn(() => ({ ok: true as const, overlayId: 'CUSTOM_test' })),
+    refreshCustomIndicator: vi.fn(() => true),
+    unmountCustomIndicator: vi.fn(() => ({ ok: true as const })),
+    renderBacktestSignals: vi.fn(() => ({ ok: true as const })),
+    clearBacktestSignals: vi.fn(() => ({ ok: true as const })),
+    scrollToTimestamp: vi.fn(),
   });
 
   it('dispatches valid tool calls and rejects invalid inputs safely', async () => {

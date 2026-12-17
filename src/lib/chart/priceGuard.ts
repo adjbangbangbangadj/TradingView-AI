@@ -1,5 +1,5 @@
 export type ToolReceipt =
-  | { ok: true; overlayId?: string; message?: string }
+  | { ok: true; overlayId?: string; message?: string; data?: Record<string, unknown> }
   | { ok: false; reason: string };
 
 export interface PriceReference {

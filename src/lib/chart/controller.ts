@@ -3,17 +3,26 @@ import {
   AI_GROUP_ID,
   AI_LINE_OVERLAY,
   AI_RANGE_OVERLAY,
+  BACKTEST_GROUP_ID,
+  BACKTEST_SIGNAL_OVERLAY,
   TOOL_TO_OVERLAY,
   USER_GROUP_ID,
   USER_OVERLAY_NAMES,
   type AiOverlayExtend,
+  type BacktestSignalExtend,
   type DrawingToolId,
   type UserOverlayKind,
 } from './constants';
+import {
+  deleteCustomIndicatorSeries,
+  setCustomIndicatorSeries,
+  toChartIndicatorName,
+} from './customIndicatorCache';
 import { guardDynamicIndicatorLabel, guardPrice, type ToolReceipt } from './priceGuard';
 import type { PersistedPoint, PersistedUserDrawing } from './userDrawings';
 import { isTimeframeSupported } from '../market/catalog';
 import type { OverlaySummary } from '../ai/contextSerializer';
+import type { CustomIndicatorDef, CustomIndicatorSeriesMap } from '../sandbox/types';
 import type { Candle, MarketType, Timeframe } from '../types';
 
 export type { ToolReceipt };
@@ -42,6 +51,13 @@ export interface AddIndicatorArgs {
   pane?: 'main' | 'sub';
 }
 
+export interface BacktestSignalMarker {
+  timestamp: number;
+  price: number;
+  side: 'BUY' | 'SELL';
+  label: string;
+}
+
 export interface ChartController {
   drawHorizontalLine(a: DrawHLineArgs): ToolReceipt;
   drawPriceRange(a: DrawRangeArgs): ToolReceipt;
@@ -60,6 +76,13 @@ export interface ChartController {
   clearUserDrawings(): ToolReceipt;
   listUserDrawings(): PersistedUserDrawing[];
   restoreUserDrawings(drawings: readonly PersistedUserDrawing[]): number;
+  // Custom indicator Worker-to-Cache & Backtest overlay controls (Milestone 4)
+  mountCustomIndicator(def: CustomIndicatorDef, seriesByTs: CustomIndicatorSeriesMap): ToolReceipt;
+  refreshCustomIndicator(def: CustomIndicatorDef, seriesByTs: CustomIndicatorSeriesMap): boolean;
+  unmountCustomIndicator(id: string): ToolReceipt;
+  renderBacktestSignals(signals: readonly BacktestSignalMarker[]): ToolReceipt;
+  clearBacktestSignals(): ToolReceipt;
+  scrollToTimestamp(timestamp: number, animationDuration?: number): void;
 }
 
 /** Narrow slice of the klinecharts Chart API we depend on (eases mocking). */
@@ -75,7 +98,9 @@ export type ChartLike = Pick<
   | 'getIndicators'
   | 'getDataList'
   | 'getVisibleRange'
->;
+> & {
+  scrollToTimestamp?: Chart['scrollToTimestamp'];
+};
 
 const DEFAULT_LINE_COLOR = '#f5a623';
 const DEFAULT_RANGE_COLOR = '#2f80ed';
@@ -110,6 +135,7 @@ export function createChartController(
     onUserDrawingsChange?: (drawings: PersistedUserDrawing[]) => void;
     onSelectionChange?: (id: string | null) => void;
     onDrawingFinished?: () => void;
+    registerCustomIndicator?: (def: CustomIndicatorDef) => string;
   },
 ): ChartController {
   let magnetMode: OverlayMode = 'normal';
@@ -410,6 +436,91 @@ export function createChartController(
       }
       notify();
       return restored;
+    },
+
+    mountCustomIndicator(def, seriesByTs) {
+      const rev = setCustomIndicatorSeries(def.id, seriesByTs);
+      const chartName = deps.registerCustomIndicator
+        ? deps.registerCustomIndicator(def)
+        : toChartIndicatorName(def.id);
+      const wantMain = def.pane === 'main';
+      const existing = chart.getIndicators({ name: chartName })[0];
+      if (existing) {
+        chart.removeIndicator({ id: existing.id });
+      }
+      const id = chart.createIndicator(
+        {
+          name: chartName,
+          shortName: def.shortName || def.name.slice(0, 10),
+          extendData: { rev },
+          ...(wantMain ? { paneId: MAIN_PANE_ID } : {}),
+        },
+        wantMain,
+      );
+      if (!id) {
+        return { ok: false, reason: `挂载自定义指标 ${def.name} 失败（图表实例未就绪）。` };
+      }
+      notify();
+      return {
+        ok: true,
+        overlayId: id,
+        message: `自定义指标「${def.name}」已挂载至${wantMain ? '主图' : '副图'}`,
+      };
+    },
+
+    refreshCustomIndicator(def, seriesByTs) {
+      const rev = setCustomIndicatorSeries(def.id, seriesByTs);
+      const chartName = toChartIndicatorName(def.id);
+      const existing = chart.getIndicators({ name: chartName })[0];
+      if (!existing) return false;
+      return chart.overrideIndicator({
+        name: chartName,
+        id: existing.id,
+        paneId: existing.paneId,
+        extendData: { rev },
+      });
+    },
+
+    unmountCustomIndicator(id) {
+      const chartName = toChartIndicatorName(id);
+      const ok = chart.removeIndicator({ name: chartName });
+      deleteCustomIndicatorSeries(id);
+      notify();
+      return ok ? { ok: true, message: `已移除自定义指标 ${id}` } : { ok: false, reason: `${id} 未挂载` };
+    },
+
+    renderBacktestSignals(signals) {
+      chart.removeOverlay({ groupId: BACKTEST_GROUP_ID });
+      let created = 0;
+      for (const s of signals) {
+        const id = firstId(
+          chart.createOverlay({
+            name: BACKTEST_SIGNAL_OVERLAY,
+            groupId: BACKTEST_GROUP_ID,
+            lock: true,
+            points: [{ timestamp: s.timestamp, value: s.price }],
+            extendData: {
+              side: s.side,
+              label: s.label,
+              price: s.price,
+            } satisfies BacktestSignalExtend,
+          }),
+        );
+        if (id) created += 1;
+      }
+      notify();
+      return { ok: true, message: `已在图表标注 ${created} 个回测买卖点` };
+    },
+
+    clearBacktestSignals() {
+      const count = chart.getOverlays({ groupId: BACKTEST_GROUP_ID }).length;
+      chart.removeOverlay({ groupId: BACKTEST_GROUP_ID });
+      notify();
+      return { ok: true, message: `已清除 ${count} 个回测买卖点标记` };
+    },
+
+    scrollToTimestamp(timestamp, animationDuration = 300) {
+      chart.scrollToTimestamp?.(timestamp, animationDuration);
     },
   };
 }

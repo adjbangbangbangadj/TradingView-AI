@@ -1,6 +1,7 @@
 import type { UIMessage } from 'ai';
 import { isChartToolName, TOOL_SCHEMAS } from './tools';
 import type { ChartController, ToolReceipt } from '../chart/controller';
+import { executeLocalBacktest, runAndMountCustomIndicator } from '../sandbox/runner';
 
 /** Max model→tool→model round trips the browser will auto-continue within one user turn. */
 export const MAX_TOOL_STEPS = 5;
@@ -50,6 +51,16 @@ export async function executeChartTool(
         return await controller.switchTimeframe(TOOL_SCHEMAS.switchTimeframe.parse(input));
       case 'clearAiDrawings':
         return controller.clearAiDrawings();
+      case 'createCustomIndicator':
+        return await runAndMountCustomIndicator(
+          controller,
+          TOOL_SCHEMAS.createCustomIndicator.parse(input),
+        );
+      case 'runBacktest':
+        return await executeLocalBacktest(
+          controller,
+          TOOL_SCHEMAS.runBacktest.parse(input),
+        );
     }
   } catch (e) {
     return { ok: false, reason: `Execution error: ${(e as Error).message}` };

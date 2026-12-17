@@ -2,8 +2,10 @@ import { registerOverlay, type OverlayFigure, type OverlayTemplate } from 'kline
 import {
   AI_LINE_OVERLAY,
   AI_RANGE_OVERLAY,
+  BACKTEST_SIGNAL_OVERLAY,
   USER_RECT_OVERLAY,
   type AiOverlayExtend,
+  type BacktestSignalExtend,
 } from './constants';
 
 export * from './constants';
@@ -139,6 +141,62 @@ const userRect: OverlayTemplate = {
   },
 };
 
+/**
+ * Backtest BUY / SELL trade marker rendered strictly under groupId: 'backtest_overlay'.
+ */
+const backtestSignal: OverlayTemplate<BacktestSignalExtend> = {
+  name: BACKTEST_SIGNAL_OVERLAY,
+  totalStep: 2,
+  lock: true,
+  needDefaultPointFigure: false,
+  needDefaultXAxisFigure: false,
+  needDefaultYAxisFigure: false,
+  createPointFigures: ({ coordinates, overlay }): OverlayFigure[] => {
+    const c = coordinates[0];
+    if (!c) return [];
+    const ext = overlay.extendData ?? { side: 'BUY', label: 'BUY' };
+    const isBuy = ext.side === 'BUY';
+    const color = isBuy ? '#10b981' : '#f43f5e';
+    const size = 6;
+    const arrowY = isBuy ? c.y + 8 : c.y - 8;
+    const triangle = isBuy
+      ? [
+          { x: c.x, y: arrowY - size },
+          { x: c.x - size, y: arrowY + size },
+          { x: c.x + size, y: arrowY + size },
+        ]
+      : [
+          { x: c.x, y: arrowY + size },
+          { x: c.x - size, y: arrowY - size },
+          { x: c.x + size, y: arrowY - size },
+        ];
+
+    return [
+      {
+        type: 'polygon',
+        ignoreEvent: true,
+        attrs: { coordinates: triangle },
+        styles: { style: 'fill', color },
+      },
+      {
+        type: 'text',
+        ignoreEvent: true,
+        attrs: {
+          x: c.x,
+          y: isBuy ? arrowY + size + 3 : arrowY - size - 3,
+          text: ext.label,
+          align: 'center',
+          baseline: isBuy ? 'top' : 'bottom',
+        },
+        styles: {
+          ...labelStyles(color),
+          size: 10,
+        },
+      },
+    ];
+  },
+};
+
 let registered = false;
 /** Idempotent; must only be called on the client. */
 export function registerAiOverlays(): void {
@@ -146,5 +204,6 @@ export function registerAiOverlays(): void {
   registerOverlay(aiPriceLine);
   registerOverlay(aiPriceRange);
   registerOverlay(userRect);
+  registerOverlay(backtestSignal);
   registered = true;
 }

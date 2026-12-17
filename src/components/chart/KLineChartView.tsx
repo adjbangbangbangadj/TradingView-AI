@@ -1,16 +1,34 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { dispose, init, type Chart, type DeepPartial, type KLineData, type Period, type Styles } from 'klinecharts';
+import {
+  dispose,
+  init,
+  registerIndicator,
+  type Chart,
+  type DeepPartial,
+  type KLineData,
+  type Period,
+  type Styles,
+} from 'klinecharts';
 import { useChartController } from './ChartControllerProvider';
 import { createChartController, INDICATOR_NAMES, type IndicatorName } from '@/lib/chart/controller';
-import { AI_GROUP_ID, registerAiOverlays, USER_GROUP_ID } from '@/lib/chart/overlays';
+import { registerCustomChartIndicator } from '@/lib/chart/customIndicatorCache';
+import {
+  AI_GROUP_ID,
+  BACKTEST_GROUP_ID,
+  registerAiOverlays,
+  USER_GROUP_ID,
+} from '@/lib/chart/overlays';
 import { loadUserDrawings, saveUserDrawings } from '@/lib/chart/userDrawings';
 import { getPrecisionForInstrument, isTimeframeSupported } from '@/lib/market/catalog';
 import { fetchMarketKlines, fetchMarketTicker } from '@/lib/market/client';
 import { LiveCandleAggregator } from '@/lib/market/liveAggregator';
 import { MarketSseClient } from '@/lib/market/sseClient';
+import { refreshMountedCustomIndicator } from '@/lib/sandbox/runner';
+import { useBacktestStore } from '@/lib/store/backtestStore';
 import { useChartStore } from '@/lib/store/chartStore';
+import { useCustomIndicatorStore } from '@/lib/store/customIndicatorStore';
 import { useDataSourceStore } from '@/lib/store/dataSourceStore';
 import { useMarketStore } from '@/lib/store/marketStore';
 import { useMtfStore } from '@/lib/store/mtfStore';
@@ -102,6 +120,9 @@ export function KLineChartView() {
   const sseClientRef = useRef<MarketSseClient | null>(null);
   const aggregatorRef = useRef<LiveCandleAggregator | null>(null);
   const storeFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const customIndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const customIndLastRunRef = useRef(0);
+  const customIndSeqRef = useRef(0);
   const loadWaitersRef = useRef<Array<() => void>>([]);
   const mountedRef = useRef(true);
   const loadedKeyRef = useRef<string>('');
@@ -124,6 +145,7 @@ export function KLineChartView() {
     if (!el) return;
 
     registerAiOverlays();
+    useCustomIndicatorStore.getState().hydrate();
     const chart = init(el, { styles: DARK_CHART_STYLES });
     if (!chart) return;
     chartRef.current = chart;
@@ -136,7 +158,56 @@ export function KLineChartView() {
       const userOverlayCount = controllerRef.current
         ? controllerRef.current.listUserDrawings().length
         : chartRef.current.getOverlays({ groupId: USER_GROUP_ID }).length;
-      useChartStore.getState().syncFromChart(activeIndicators, aiOverlayCount, userOverlayCount);
+      const backtestOverlayCount = chartRef.current.getOverlays({
+        groupId: BACKTEST_GROUP_ID,
+      }).length;
+      useChartStore
+        .getState()
+        .syncFromChart(activeIndicators, aiOverlayCount, userOverlayCount, backtestOverlayCount);
+    };
+
+    const runEnabledCustomIndicators = async () => {
+      const ctl = controllerRef.current;
+      if (!mountedRef.current || !ctl) return;
+      const enabledDefs = useCustomIndicatorStore.getState().indicators.filter((i) => i.enabled);
+      if (enabledDefs.length === 0) return;
+      const candles = ctl.getCandles();
+      if (candles.length === 0) return;
+      const seq = ++customIndSeqRef.current;
+      for (const def of enabledDefs) {
+        if (!mountedRef.current || seq !== customIndSeqRef.current) return;
+        await refreshMountedCustomIndicator(ctl, def, candles);
+      }
+    };
+
+    const scheduleCustomIndicatorRefresh = (immediate = false) => {
+      const hasEnabled = useCustomIndicatorStore.getState().indicators.some((i) => i.enabled);
+      if (!hasEnabled) return;
+      if (immediate) {
+        if (customIndTimerRef.current) {
+          clearTimeout(customIndTimerRef.current);
+          customIndTimerRef.current = null;
+        }
+        customIndLastRunRef.current = Date.now();
+        void runEnabledCustomIndicators();
+        return;
+      }
+      const now = Date.now();
+      const elapsed = now - customIndLastRunRef.current;
+      if (elapsed >= 1000) {
+        if (customIndTimerRef.current) {
+          clearTimeout(customIndTimerRef.current);
+          customIndTimerRef.current = null;
+        }
+        customIndLastRunRef.current = now;
+        void runEnabledCustomIndicators();
+      } else if (!customIndTimerRef.current) {
+        customIndTimerRef.current = setTimeout(() => {
+          customIndTimerRef.current = null;
+          customIndLastRunRef.current = Date.now();
+          void runEnabledCustomIndicators();
+        }, 1000 - elapsed);
+      }
     };
 
     const resolveWaiters = () => {
@@ -148,6 +219,10 @@ export function KLineChartView() {
       if (storeFlushTimerRef.current) {
         clearTimeout(storeFlushTimerRef.current);
         storeFlushTimerRef.current = null;
+      }
+      if (customIndTimerRef.current) {
+        clearTimeout(customIndTimerRef.current);
+        customIndTimerRef.current = null;
       }
       if (sseClientRef.current) {
         sseClientRef.current.close();
@@ -233,6 +308,8 @@ export function KLineChartView() {
               const saved = loadUserDrawings(mkt, sym);
               controllerRef.current.restoreUserDrawings(saved);
             }
+            // Recompute & mount any enabled custom indicators inside Web Worker
+            scheduleCustomIndicatorRefresh(true);
             resolveWaiters();
           } else if (type === 'forward' && timestamp !== null && mkt === 'crypto') {
             const older = await fetchMarketKlines({
@@ -359,6 +436,10 @@ export function KLineChartView() {
               // Immediate zero-flicker canvas bar update (never resets zoom or overlays!)
               callback(toKLineData(updated));
 
+              // Throttled (~1000ms leading + trailing) Worker recomputation for enabled custom indicators ONLY.
+              // Backtests NEVER re-run on live SSE ticks.
+              scheduleCustomIndicatorRefresh(false);
+
               pendingCandle = updated;
               if (typeof event.priceChangePercent === 'number') {
                 pendingPct = event.priceChangePercent;
@@ -411,6 +492,7 @@ export function KLineChartView() {
       onDrawingFinished: () => {
         useChartStore.getState().setActiveDrawingTool('pointer');
       },
+      registerCustomIndicator: (def) => registerCustomChartIndicator(def, registerIndicator),
       onChange: syncUi,
     });
     controllerRef.current = controller;
@@ -480,7 +562,7 @@ export function KLineChartView() {
     const prevVer = prevParts[3];
     loadedKeyRef.current = nextKey;
 
-    // Clear AI drawings on any market / symbol / timeframe switch;
+    // Clear AI drawings and backtest overlays/results on any market / symbol / timeframe switch;
     // Clear previous symbol's user overlays ONLY when switching market/symbol (keep across timeframe switch!).
     if (prevTicker !== nextTicker) {
       controllerRef.current?.cancelPendingDrawing();
@@ -489,17 +571,24 @@ export function KLineChartView() {
       restoredSymbolRef.current = '';
       chart.removeOverlay({ groupId: AI_GROUP_ID });
       chart.removeOverlay({ groupId: USER_GROUP_ID });
+      chart.removeOverlay({ groupId: BACKTEST_GROUP_ID });
+      useBacktestStore.getState().clearResult();
       const present = new Set(chart.getIndicators().map((i) => i.name));
       useChartStore.getState().syncFromChart(
         INDICATOR_NAMES.filter((n): n is IndicatorName => present.has(n)),
+        0,
         0,
         0,
       );
     } else if (prevTf !== timeframe) {
       chart.removeOverlay({ groupId: AI_GROUP_ID });
+      chart.removeOverlay({ groupId: BACKTEST_GROUP_ID });
+      useBacktestStore.getState().clearResult();
       const present = new Set(chart.getIndicators().map((i) => i.name));
       useChartStore.getState().syncFromChart(
         INDICATOR_NAMES.filter((n): n is IndicatorName => present.has(n)),
+        0,
+        undefined,
         0,
       );
     }

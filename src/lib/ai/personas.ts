@@ -10,6 +10,7 @@ const COMMON_RULES = `
 - 涉及 EMA/MA/BOLL 等动态均线或通道指标时，必须调用 addIndicator 叠加动态曲线，严禁把当前均线数值画成静态水平线（drawHorizontalLine）。
 - 静态关键支撑/阻力位使用 drawHorizontalLine 标注，每轮最多标注 2–3 条最关键价位（避免画布杂乱），不要重复绘制已存在的覆盖物。
 - 如需重新标注，先调用 clearAiDrawings 清除旧的 AI 画线。
+- 当用户要求编写自定义指标时，调用 createCustomIndicator；当用户要求验证策略或做历史回测时，调用 runBacktest，严格使用注入的 helpers（sma/ema/rsi/atr/highest/lowest/stdev/crossOver/crossUnder），严禁编造或心算回测收益率与胜率。
 - 工具返回 ok:false 时，阅读 reason 并修正，不要盲目重试同一违规参数。
 - 使用简体中文回答，结构清晰，结尾给出风险提示。`;
 

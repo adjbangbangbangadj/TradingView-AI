@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import dynamic from 'next/dynamic';
 import { CopilotSidebar } from '@/components/ai/CopilotSidebar';
+import { BacktestReportPanel } from '@/components/chart/BacktestReportPanel';
 import { ChartControllerProvider } from '@/components/chart/ChartControllerProvider';
 import { ChartToolbar } from '@/components/chart/ChartToolbar';
 import { DrawingToolbar } from '@/components/chart/DrawingToolbar';
@@ -36,6 +37,7 @@ export function Workspace() {
                 <KLineChartView />
               </div>
             </div>
+            <BacktestReportPanel />
           </section>
           <section className="min-h-[320px] w-full md:h-full md:w-1/4 md:min-w-[300px]">
             <CopilotSidebar mtfTriggerNonce={mtfTriggerNonce} />

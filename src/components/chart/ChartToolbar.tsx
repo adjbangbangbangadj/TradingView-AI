@@ -1,13 +1,16 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { Database, Eraser, Layers, Search, TrendingUp } from 'lucide-react';
+import { Code2, Database, Eraser, FlaskConical, Layers, Search, TrendingUp } from 'lucide-react';
 import { useChartController } from './ChartControllerProvider';
 import { ConnectionIndicator } from './ConnectionIndicator';
+import { CustomIndicatorModal } from './CustomIndicatorModal';
 import { DataSourceModal } from './DataSourceModal';
 import type { IndicatorName } from '@/lib/chart/controller';
 import { isTimeframeSupported, MARKET_META, normalizeSymbolForMarket } from '@/lib/market/catalog';
+import { useBacktestStore } from '@/lib/store/backtestStore';
 import { useChartStore } from '@/lib/store/chartStore';
+import { useCustomIndicatorStore } from '@/lib/store/customIndicatorStore';
 import { useMarketStore } from '@/lib/store/marketStore';
 import { MARKETS, TIMEFRAMES, type MarketType, type Timeframe } from '@/lib/types';
 
@@ -37,10 +40,16 @@ export function ChartToolbar() {
 
   const activeIndicators = useChartStore((s) => s.activeIndicators);
   const aiOverlayCount = useChartStore((s) => s.aiOverlayCount);
+  const backtestOverlayCount = useChartStore((s) => s.backtestOverlayCount);
+  const enabledCustomCount = useCustomIndicatorStore(
+    (s) => s.indicators.filter((i) => i.enabled).length,
+  );
+  const clearBacktestResult = useBacktestStore((s) => s.clearResult);
   const { getController } = useChartController();
 
   const [customTicker, setCustomTicker] = useState('');
   const [dsModalOpen, setDsModalOpen] = useState(false);
+  const [customIndModalOpen, setCustomIndModalOpen] = useState(false);
 
   const meta = MARKET_META[market];
 
@@ -67,6 +76,11 @@ export function ChartToolbar() {
 
   const clearAi = () => {
     getController()?.clearAiDrawings();
+  };
+
+  const clearBacktest = () => {
+    getController()?.clearBacktestSignals();
+    clearBacktestResult();
   };
 
   const pctPositive = (priceChange24hPct ?? 0) >= 0;
@@ -213,6 +227,38 @@ export function ChartToolbar() {
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
+            onClick={() => setCustomIndModalOpen(true)}
+            data-testid="open-custom-indicators-btn"
+            title="管理 AI 生成的自定义技术指标（Web Worker 沙箱）"
+            className="flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-300 transition hover:border-indigo-500/60 hover:text-indigo-200"
+          >
+            <Code2 className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden xl:inline">自定义指标</span>
+            {enabledCustomCount > 0 && (
+              <span className="rounded bg-sky-500/20 px-1 text-[10px] font-semibold text-sky-300">
+                {enabledCustomCount}
+              </span>
+            )}
+          </button>
+
+          {backtestOverlayCount > 0 && (
+            <button
+              type="button"
+              onClick={clearBacktest}
+              data-testid="clear-backtest-btn"
+              title="仅清除策略回测买卖点标记与报告面板，保留用户手绘与 AI 画线"
+              className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 px-2 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-950/70"
+            >
+              <FlaskConical className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="hidden xl:inline">清除回测</span>
+              <span className="rounded bg-emerald-500/20 px-1 text-[10px] font-semibold text-emerald-300">
+                {backtestOverlayCount}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={() => setDsModalOpen(true)}
             data-testid="open-datasource-btn"
             title="配置美股 / A 股 BYOD 数据源"
@@ -248,6 +294,10 @@ export function ChartToolbar() {
       </header>
 
       <DataSourceModal open={dsModalOpen} onClose={() => setDsModalOpen(false)} />
+      <CustomIndicatorModal
+        open={customIndModalOpen}
+        onClose={() => setCustomIndModalOpen(false)}
+      />
     </>
   );
 }
