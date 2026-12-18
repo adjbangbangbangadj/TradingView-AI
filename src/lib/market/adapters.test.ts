@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { customBridgeAdapter, normalizeBridgeCandles } from './adapters/customBridgeAdapter';
 import { eastmoneyAdapter, parseChinaDateToUtcMs, parseEastmoneyKlines } from './adapters/eastmoneyAdapter';
 import { polygonAdapter } from './adapters/polygonAdapter';
-import { parseYahooChart, yahooAdapter } from './adapters/yahooAdapter';
+import { parseSinaUsKlines, parseYahooChart, yahooAdapter } from './adapters/yahooAdapter';
 import { fetchWithRetry } from './fetchWithRetry';
 import { GET as getKlinesRoute } from '@/app/api/market/klines/route';
 
@@ -90,6 +90,38 @@ describe('Yahoo adapter', () => {
     expect(candles).toHaveLength(2);
     expect(candles[0]).toEqual({ timestamp: t0 * 1000, open: 100, high: 109, low: 99, close: 108, volume: 100 });
     expect(candles[1]).toEqual({ timestamp: (t0 + 14400) * 1000, open: 108, high: 111, low: 107, close: 110, volume: 50 });
+  });
+
+  it('seamlessly fails over to Sina US klines & Tencent US quote when Yahoo returns HTTP 403', async () => {
+    const parsed60m = parseSinaUsKlines(
+      'var _x=([{"d":"2026-01-05 10:30:00","o":"200","h":"205","l":"199","c":"203","v":"1000"},{"d":"2026-01-05 16:00:00","o":"203","h":"206","l":"202","c":"204","v":"2000"}]);',
+      '60m',
+    );
+    // 2026-01-05 is EST (UTC-5): 09:30 NY = 14:30 UTC; 15:30 NY = 20:30 UTC
+    expect(parsed60m[0]!.timestamp).toBe(Date.UTC(2026, 0, 5, 14, 30));
+    expect(parsed60m[1]!.timestamp).toBe(Date.UTC(2026, 0, 5, 20, 30));
+
+    const spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('<html>403 Forbidden</html>', { status: 403 }))
+      .mockResolvedValueOnce(
+        new Response(
+          '/*jsonp*/\nvar _x=([{"d":"2026-01-05","o":"200.00","h":"205.00","l":"198.50","c":"203.25","v":"55000"}]);',
+          { status: 200 },
+        ),
+      );
+
+    const candles = await yahooAdapter.fetchKlines({ symbol: 'AAPL', timeframe: '1d', limit: 10 });
+    expect(candles).toHaveLength(1);
+    expect(candles[0]).toEqual({
+      timestamp: Date.UTC(2026, 0, 5, 14, 30),
+      open: 200,
+      high: 205,
+      low: 198.5,
+      close: 203.25,
+      volume: 55000,
+    });
+    expect(String(spy.mock.calls[1]![0])).toContain('stock.finance.sina.com.cn');
   });
 });
 
