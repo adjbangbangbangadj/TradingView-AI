@@ -71,6 +71,23 @@ jobs:
       - name: Fetch & verify SHA256 of Windows Node.js sidecar
         run: npm run tauri:fetch-node
 
+      - name: Sync Tauri version from release tag (vX.Y.Z)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVer = "${{ github.ref_name }}".TrimStart('v')
+          if ($tagVer -match '^\d+\.\d+\.\d+') {
+            Write-Host "Syncing Tauri bundle version to $tagVer"
+            $confPath = 'src-tauri/tauri.conf.json'
+            $conf = Get-Content $confPath -Raw | ConvertFrom-Json
+            $conf.version = $tagVer
+            $conf | ConvertTo-Json -Depth 10 | Set-Content $confPath -Encoding UTF8
+            $cargoPath = 'src-tauri/Cargo.toml'
+            $cargo = Get-Content $cargoPath -Raw
+            $cargo = [regex]::Replace($cargo, '(?m)^version\s*=\s*"[^"]+"', "version = `"$tagVer`"", 1)
+            Set-Content $cargoPath $cargo -Encoding UTF8 -NoNewline
+          }
+
       - name: Fast Rust syntax & Tauri API precheck (cargo check)
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
