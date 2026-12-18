@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI Chart Studio (BYOK) — 官方使用教程</title>
+    <meta
+      name="description"
+      content="AI Chart Studio (BYOK) 使用教程：自配大模型看盘、多市场实时行情、本地交易体系 RAG、手动画线与多周期共振、Web Worker 沙箱自定义指标与回测、MCP 外部工具箱及 Windows 桌面端安装指南。"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="menu-btn" class="menu-btn" type="button" aria-label="展开目录">☰</button>
+        <a href="#overview" class="brand">
+          <span class="brand-icon">AI</span>
+          <span>AI Chart Studio 教程</span>
+        </a>
+        <span class="version-pill">v0.1 · Local-First</span>
+      </div>
+
+      <div class="topbar-right">
+        <div class="search-wrap">
+          <input
+            id="doc-search"
+            class="search-input"
+            type="search"
+            placeholder="搜索教程（如 DeepSeek、MCP、回测）"
+            aria-label="搜索教程"
+          />
+          <span class="search-kbd">/</span>
+        </div>
+        <a
+          class="nav-btn"
+          href="https://github.com/adjbangbangbangadj/TradingView-AI"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub
+        </a>
+        <a
+          class="nav-btn primary"
+          href="https://github.com/adjbangbangbangadj/TradingView-AI/releases"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          下载客户端
+        </a>
+      </div>
+    </header>
+
+    <div class="shell">
+      <!-- Sidebar TOC -->
+      <nav id="sidebar" class="sidebar" aria-label="文档目录">
+        <div class="nav-group">
+          <div class="nav-group-title">快速入门</div>
+          <a class="nav-link active" href="#overview">产品概览与核心理念</a>
+          <a class="nav-link" href="#quickstart">安装与启动（桌面端 / Web）</a>
+          <a class="nav-link" href="#byok">1. 配置 BYOK 大模型</a>
+          <a class="nav-link" href="#markets">2. 多市场与 BYOD 数据源</a>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-title">核心看盘与分析</div>
+          <a class="nav-link" href="#ai-copilot">3. AI 看盘与双向画线</a>
+          <a class="nav-link" href="#drawing-mtf">4. 手动画线与多周期共振</a>
+          <a class="nav-link" href="#playbook">5. 本地交易体系（RAG）</a>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-title">量化扩展与协议</div>
+          <a class="nav-link" href="#sandbox">6. 自定义指标与沙箱回测</a>
+          <a class="nav-link" href="#mcp">7. MCP 外部工具箱</a>
+          <a class="nav-link" href="#desktop-build">8. 桌面端云端打包指南</a>
+          <a class="nav-link" href="#faq">常见问题（FAQ）</a>
+        </div>
+      </nav>
+
+      <!-- Main Content -->
+      <main class="content">
+        <div id="search-empty" class="search-empty">
+          没有匹配到相关章节，请尝试搜索 <code>DeepSeek</code>、<code>A 股</code>、<code>回测</code> 或 <code>MCP</code>。
+        </div>
+
+        <!-- Hero -->
+        <section id="overview" class="doc-section">
+          <div class="hero">
+            <div class="hero-badge">Local-First · BYOK · BYOD · Zero-Leakage Sandbox</div>
+            <h1>AI Chart Studio (BYOK) 使用教程</h1>
+            <p>
+              一款面向个人交易者的类 TradingView AI 看盘与量化回测工作台。自配任意 OpenAI 兼容大模型（含本地 Ollama），覆盖加密货币、美股与 A 股，所有指标与回测均在本地确定性计算，私密密钥与交易手册永不上传第三方服务器。
+            </p>
+            <div class="hero-actions">
+              <a class="nav-btn primary" href="#quickstart">3 分钟快速上手</a>
+              <a class="nav-btn" href="#byok">配置 DeepSeek / Ollama</a>
+              <a class="nav-btn" href="#sandbox">自定义指标与回测</a>
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="card">
+              <div class="card-title">
+                拒绝大模型心算
+                <span class="tag indigo">No LLM Math</span>
+              </div>
+              <p>EMA20/50、RSI14、ATR14、摆动高低点与趋势线投影价全部由本地 TypeScript 确定性计算后再发给模型。</p>
+            </div>
+            <div class="card">
+              <div class="card-title">
+                密钥与策略纯本地
+                <span class="tag emerald">Local-First</span>
+              </div>
+              <p>API Key 仅存浏览器 <code>localStorage</code>，交易手册仅存 <code>IndexedDB</code>，服务端零落盘、零日志、自动脱敏。</p>
+            </div>
+            <div class="card">
+              <div class="card-title">
+                沙箱与 MCP 双扩展
+                <span class="tag cyan">Extensible</span>
+              </div>
+              <p>Web Worker 沙箱安全运行自定义指标与策略回测；MCP 工具箱支持服务端拉取新闻/财报并联动前端画线。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Quick Start -->
+        <section id="quickstart" class="doc-section">
+          <h2><span class="step-num">0</span>安装与启动</h2>
+          <p>支持 <strong>Windows 桌面端一键安装</strong> 与 <strong>Node.js 本地运行</strong> 两种方式，功能完全一致：</p>
+
+          <div class="tabs">
+            <div class="tab-list">
+              <button type="button" class="tab-btn active" data-tab="qs-desktop">方式 A：Windows 桌面端（免环境）</button>
+              <button type="button" class="tab-btn" data-tab="qs-web">方式 B：本地开发 / Standalone</button>
+            </div>
+
+            <div class="tab-panel active" data-panel="qs-desktop">
+              <ol>
+                <li>前往仓库的 <a href="https://github.com/adjbangbangbangadj/TradingView-AI/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a> 页面（或在 Actions 产物中）下载最新的 <code>AI Chart Studio_*_x64-setup.exe</code>。</li>
+                <li>双击安装（默认安装到当前用户目录，无需管理员权限；安装包已内置 Node.js LTS 运行时与完整 Standalone 引擎）。</li>
+                <li>启动后自动在 <code>127.0.0.1</code> 分配空闲端口拉起本地网关，自动继承系统代理并解锁本地 <code>Stdio MCP</code> 能力。</li>
+              </ol>
+              <div class="callout tip">
+                <strong>零残留退出：</strong>关闭桌面窗口时，宿主程序会通过 <code>taskkill /T /F</code> + Stdin 管道看门狗双重回收子进程，不会在后台残留孤儿 <code>node.exe</code>。
+              </div>
+            </div>
+
+            <div class="tab-panel" data-panel="qs-web">
+              <p>前置要求：安装 <strong>Node.js 22 LTS / 24 LTS</strong> 或更高版本。</p>
+              <div class="code-block">
+                <div class="code-header">
+                  <span>bash / PowerShell — 克隆并启动开发模式</span>
+                  <button type="button" class="copy-btn">复制</button>
+                </div>
+                <pre>git clone https://github.com/adjbangbangbangadj/TradingView-AI.git
+cd TradingView-AI
+npm install
+npm run dev</pre>
+              </div>
+              <p>浏览器打开 <code>http://127.0.0.1:3000</code> 即可进入工作台。如需体验与桌面端完全一致的独立生产模式：</p>
+              <div class="code-block">
+                <div class="code-header">
+                  <span>bash / PowerShell — 构建并启动 Standalone 独立服务端</span>
+                  <button type="button" class="copy-btn">复制</button>
+                </div>
+                <pre>npm run build
+npm run start:standalone</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 1: BYOK -->
+        <section id="byok" class="doc-section">
+          <h2><span class="step-num">1</span>配置 BYOK 大模型</h2>
+          <p>
+            点击右侧 AI 侧边栏顶部的 <strong>「配置 BYOK 模型」</strong>，选择预设模板或填写自定义接口，点击 <strong>「测试连接」</strong> 看到绿色延迟（ms）后点击保存即可。
+          </p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>服务商</th>
+                  <th>Base URL</th>
+                  <th>推荐 Model ID</th>
+                  <th>API Key</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>DeepSeek</strong></td>
+                  <td><code>https://api.deepseek.com/v1</code></td>
+                  <td><code>deepseek-chat</code> / <code>deepseek-reasoner</code></td>
+                  <td>必填</td>
+                </tr>
+                <tr>
+                  <td><strong>OpenAI</strong></td>
+                  <td><code>https://api.openai.com/v1</code></td>
+                  <td><code>gpt-4o</code> / <code>gpt-4.1</code></td>
+                  <td>必填</td>
+                </tr>
+                <tr>
+                  <td><strong>OpenRouter</strong></td>
+                  <td><code>https://openrouter.ai/api/v1</code></td>
+                  <td><code>anthropic/claude-3.7-sonnet</code> 等</td>
+                  <td>必填</td>
+                </tr>
+                <tr>
+                  <td><strong>Gemini (OpenAI 兼容)</strong></td>
+                  <td><code>https://generativelanguage.googleapis.com/v1beta/openai</code></td>
+                  <td><code>gemini-2.5-pro</code> / <code>gemini-2.5-flash</code></td>
+                  <td>必填</td>
+                </tr>
+                <tr>
+                  <td><strong>本地 Ollama</strong></td>
+                  <td><code>http://localhost:11434/v1</code></td>
+                  <td><code>qwen2.5:14b</code> / <code>deepseek-r1:14b</code></td>
+                  <td>可留空</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="callout">
+            <strong>跨域与安全机制：</strong>浏览器直接请求 Ollama 或第三方大模型接口通常会触发 CORS 跨域拦截。本应用通过本地 <code>/api/chat</code> 路由转发每次请求，且服务端绝不保存或打印您的 <code>apiKey</code>。
+          </div>
+        </section>
+
+        <!-- Step 2: Markets & BYOD -->
+        <section id="markets" class="doc-section">
+          <h2><span class="step-num">2</span>多市场与 BYOD 数据源配置</h2>
+          <p>
+            顶部工具栏支持一键切换 <strong>加密货币 / 美股 / A 股</strong>，可在快捷自选列表中点击切换，或在搜索框输入任意标的（如 <code>BNBUSDT</code>、<code>TSLA</code>、<code>601318</code>）。点击右上角 <strong>「数据源」</strong> 可按市场自定义上游：
+          </p>
+
+          <div class="grid-3">
+            <div class="card">
+              <div class="card-title">加密货币 <span class="tag emerald">7×24 实时</span></div>
+              <p>默认 <strong>Binance WS</strong>（主）+ <strong>OKX WS</strong>（备），5 秒连通异常自动故障转移，无需 API Key。</p>
+            </div>
+            <div class="card">
+              <div class="card-title">美股 <span class="tag indigo">多源容灾</span></div>
+              <p>零密钥默认 <strong>Yahoo Finance</strong>，遇国内 403 自动无缝切换至 <strong>新浪美股 + 腾讯美股</strong>；支持填入 <strong>Finnhub / Alpaca / Polygon</strong> Key 获取盘中 WS。</p>
+            </div>
+            <div class="card">
+              <div class="card-title">A 股 <span class="tag cyan">前复权</span></div>
+              <p>零密钥默认 <strong>东方财富前复权（fqt=1）+ 腾讯财经容灾</strong>，盘中 SSE 推流；支持自定义本地 <strong>AkShare</strong> HTTP + SSE 桥接。</p>
+            </div>
+          </div>
+
+          <h3>交易时段与「休市静默」说明</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>市场</th>
+                  <th>自动拉流时段（当地市场时间）</th>
+                  <th>休市行为</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>加密货币</strong></td>
+                  <td>全天候 7×24（UTC）</td>
+                  <td>永不休市</td>
+                </tr>
+                <tr>
+                  <td><strong>A 股</strong></td>
+                  <td>周一至周五 <code>09:15–11:30</code>、<code>13:00–15:00</code>（北京时间）</td>
+                  <td>自动切换「休市静默」，停止上游轮询，保留历史 K 线复盘</td>
+                </tr>
+                <tr>
+                  <td><strong>美股</strong></td>
+                  <td>周一至周五 <code>04:00–20:00</code>（美东含盘前盘后，自动适配冬/夏令时）</td>
+                  <td>北京时间冬令时 <code>09:00–17:00</code> 自动休市静默，开盘自动恢复</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>自定义本地 A 股 HTTP 桥接契约（AkShare / Tushare）</h3>
+          <p>在「数据源」→ A 股中选择 <strong>本地自定义 HTTP 桥接</strong>，填入您的本地服务地址（如 <code>http://127.0.0.1:8000/klines</code>）与可选 SSE 地址（<code>http://127.0.0.1:8000/stream</code>）：</p>
+          <div class="code-block">
+            <div class="code-header">
+              <span>JSON — GET /klines?symbol=600519&amp;interval=1d&amp;limit=500 响应示例</span>
+              <button type="button" class="copy-btn">复制</button>
+            </div>
+            <pre>{
+  "displayName": "贵州茅台",
+  "candles": [
+    { "timestamp": 1735689600000, "open": 1500, "high": 1530, "low": 1495, "close": 1520, "volume": 25000 }
+  ]
+}</pre>
+          </div>
+        </section>
+
+        <!-- Step 3: AI Copilot -->
+        <section id="ai-copilot" class="doc-section">
+          <h2><span class="step-num">3</span>AI 看盘与双向图表画线</h2>
+          <p>
+            右侧 Copilot 顶部提供三种可编辑交易人格预设：<strong>客观结构分析（默认）</strong>、<strong>价格行为分析（Price Action）</strong>、<strong>风控与复盘助手</strong>。发送消息或点击 <strong>「分析盘面」</strong> 后，模型可调用以下内置工具直接操作左侧 KLineChart：
+          </p>
+          <ul>
+            <li><code>drawHorizontalLine</code>：在主图绘制带标签的静态支撑/阻力、入场、止损、止盈位（内置 ±50% 价格偏离防幻觉校验，且禁止把动态均线画成静态横线）。</li>
+            <li><code>drawPriceRange</code>：高亮供需区或盈亏比区间。</li>
+            <li><code>addIndicator</code>：叠加/更新 <code>EMA</code>、<code>MA</code>、<code>BOLL</code>、<code>VOL</code>、<code>RSI</code>、<code>MACD</code>。</li>
+            <li><code>switchTimeframe</code> / <code>clearAiDrawings</code>：切换周期或仅清除 AI 画线（绝不误删您的手绘线）。</li>
+          </ul>
+
+          <h3>实用对话指令示例（点击即可复制）</h3>
+          <div class="grid-2">
+            <div class="prompt-card">
+              <div class="prompt-text">请分析当前趋势结构与关键支撑阻力位，叠加 EMA(20,50) 并在图上标注 2 条最关键价位。</div>
+              <div>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy-text="请分析当前趋势结构与关键支撑阻力位，叠加 EMA(20,50) 并在图上标注 2 条最关键价位。"
+                >
+                  复制指令
+                </button>
+              </div>
+            </div>
+            <div class="prompt-card">
+              <div class="prompt-text">我打算在现价附近做多，请基于当前 ATR14 计算合理的 1.5 倍止损位和 2:1 盈亏比止盈位，并在图上标出 Entry / SL / TP。</div>
+              <div>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy-text="我打算在现价附近做多，请基于当前 ATR14 计算合理的 1.5 倍止损位和 2:1 盈亏比止盈位，并在图上标出 Entry / SL / TP。"
+                >
+                  复制指令
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 4: Manual Drawing & MTF -->
+        <section id="drawing-mtf" class="doc-section">
+          <h2><span class="step-num">4</span>手动画线与多周期（MTF）共振诊断</h2>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">左侧竖向手动画线工具栏</div>
+              <p>
+                内置 <strong>水平线、趋势线段、趋势射线、价格区间矩形（自动算涨跌幅%）、斐波那契回调、K 线磁吸</strong>。所有手绘线按 <code>市场:代码</code> 自动保存至本地，切换周期保留，与 AI 画线彻底隔离。
+              </p>
+            </div>
+            <div class="card">
+              <div class="card-title">快捷键与 AI 点评</div>
+              <p>
+                绘制中按 <code>Esc</code> 取消；选中手绘线按 <code>Delete</code> / <code>Backspace</code> 删除。点击输入框上方 <strong>「点评我的画线」</strong>，系统会自动算出趋势线在最新 K 线处的线性投影价交给 AI 评估。
+              </p>
+            </div>
+          </div>
+
+          <h3>多周期共振条（MTF Resonance）</h3>
+          <p>
+            图表顶部的 MTF 共振条会并发计算三个周期的趋势偏向（加密货币 / 美股为 <code>1D + 4H + 15M</code>；A 股因每个交易日仅 4 小时自动采用 <code>1D + 1H + 15M</code>）。点击 <strong>「多周期共振诊断」</strong> 即可让 AI 结合大周期方向与小周期入场点给出综合判断，且辅助周期仅注入紧凑摘要以节省 Token。
+          </p>
+        </section>
+
+        <!-- Step 5: Playbook RAG -->
+        <section id="playbook" class="doc-section">
+          <h2><span class="step-num">5</span>本地交易体系知识库（Playbook &amp; RAG）</h2>
+          <p>
+            切换到右侧栏的 <strong>「交易体系」</strong> Tab，您可以上传自己的 <code>.md</code> / <code>.txt</code> 交易规则手册，或点击 <strong>「导入示例交易体系」</strong> 快速体验。
+          </p>
+          <ul>
+            <li><strong>双层注入架构</strong>：将必须严格遵守的短规则标记为 <strong>「核心铁律（置顶）」</strong>（每次必注入）；长文档自动按 Markdown 标题（<code>#</code> / <code>##</code> / <code>###</code>）切片，对话时通过本地中英文混合 <strong>BM25 检索引擎</strong> 自动匹配最相关的 Top-K 规则片段。</li>
+            <li><strong>严格合规与可验证引用</strong>：启用交易体系后，AI 必须逐条核验并标注 <code>[依据: 手册名 &gt; 章节名]</code>；若当前盘面不满足入场条件，模型会明确结论「观望」，同时消息顶部展示可折叠的 <strong>「本次命中规则片段」</strong> 徽标。</li>
+          </ul>
+        </section>
+
+        <!-- Step 6: Custom Indicators & Backtest -->
+        <section id="sandbox" class="doc-section">
+          <h2><span class="step-num">6</span>自定义技术指标与本地沙箱回测</h2>
+          <p>
+            您可以直接用自然语言让 AI 编写指标或验证策略，所有脚本都在隔离的 <strong>Web Worker 沙箱</strong> 中执行（无法访问 <code>fetch</code> / <code>WebSocket</code> / <code>localStorage</code>，且自带 <code>2000ms</code> 死循环硬超时强杀保护）。
+          </p>
+
+          <h3>沙箱预注入确定性函数（<code>helpers</code>）</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>函数</th>
+                  <th>说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>helpers.sma(values, period)</code> / <code>helpers.ema(values, period)</code></td>
+                  <td>简单 / 指数移动平均线</td>
+                </tr>
+                <tr>
+                  <td><code>helpers.rsi(closes, period = 14)</code> / <code>helpers.atr(candles, period = 14)</code></td>
+                  <td>Wilder 相对强弱指数 / 真实波幅均值</td>
+                </tr>
+                <tr>
+                  <td><code>helpers.highest(values, p)</code> / <code>helpers.lowest(values, p)</code> / <code>helpers.stdev(values, p)</code></td>
+                  <td>滚动最高、最低与标准差</td>
+                </tr>
+                <tr>
+                  <td><code>helpers.crossOver(a, b)</code> / <code>helpers.crossUnder(a, b)</code></td>
+                  <td>金叉 / 死叉布尔信号数组</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="code-block">
+            <div class="code-header">
+              <span>JavaScript — 双均线金叉死叉回测脚本示例</span>
+              <button type="button" class="copy-btn">复制</button>
+            </div>
+            <pre>const closes = candles.map((c) =&gt; c.close);
+const fast = helpers.ema(closes, 12);
+const slow = helpers.ema(closes, 26);
+const buy = helpers.crossOver(fast, slow);
+const sell = helpers.crossUnder(fast, slow);
+return candles.map((_, i) =&gt; (buy[i] ? 'BUY' : sell[i] ? 'SELL' : 'HOLD'));</pre>
+          </div>
+
+          <div class="callout tip">
+            <strong>实时推流解耦保证：</strong>自定义指标采用 <em>Worker-to-Cache</em> 模式，实时行情到来时每 ~1 秒平滑节流刷新；而策略回测始终锁定触发时的<strong>已收盘历史快照（自动剔除未收盘实时柱）</strong>，绝不随实时跳动重跑，点击底部交易明细任意一行即可让主图居中定位到该笔成交 K 线。
+          </div>
+        </section>
+
+        <!-- Step 7: MCP Toolbox -->
+        <section id="mcp" class="doc-section">
+          <h2><span class="step-num">7</span>MCP 外部工具箱（混合协同调用）</h2>
+          <p>
+            点击右侧栏顶部的 <strong>「MCP」</strong> 按钮可挂载任意外部 MCP Server，让大模型在同一轮对话中实现 <strong>「服务端调用外部 MCP 查新闻/财报/因子 → 浏览器端调用画线/回测工具上屏」</strong> 的闭环。
+          </p>
+          <ul>
+            <li><strong>支持三种传输协议</strong>：远程 <code>Streamable HTTP</code>（推荐）、<code>SSE</code> 以及本地 <code>Stdio</code> 子进程。</li>
+            <li><strong>懒连接与上下文保护</strong>：服务端仅在模型真正调用 MCP 工具时才建立连接（8s 连接超时 / 15s 执行超时），工具结果超过 <code>8,000</code> 字符自动截断并附带 <code>...[truncated]</code> 标记，请求结束立即释放子进程。</li>
+            <li><strong>Stdio 安全门控</strong>：纯 Web 模式默认锁定 <code>Stdio</code>（返回 <code>403 STDIO_DISABLED</code>）；Tauri 桌面端与 <code>start:standalone</code> 自动解锁，并强制校验同源 <code>Origin</code>、回环 <code>Host</code> 与自定义头 <code>X-Chart-Studio-Client: 1</code> 防止跨站攻击。</li>
+          </ul>
+          <div class="callout warn">
+            <strong>公网部署建议：</strong>如果您将 Web 版部署在公网服务器，建议在 MCP 工具箱右上角勾选 <strong>「屏蔽私网/回环地址」</strong>（或在环境变量中设置 <code>MCP_BLOCK_PRIVATE_HOSTS=true</code>）。
+          </div>
+        </section>
+
+        <!-- Step 8: Desktop Build -->
+        <section id="desktop-build" class="doc-section">
+          <h2><span class="step-num">8</span>GitHub Actions 云端打包 Windows 桌面端</h2>
+          <p>
+            本仓库已内置 <a href="https://github.com/adjbangbangbangadj/TradingView-AI/blob/main/.github/workflows/build-windows.yml" target="_blank" rel="noopener noreferrer">.github/workflows/build-windows.yml</a>，<strong>本机无需安装 Rust 或 Visual Studio</strong> 即可在云端自动打包带 Node.js Sidecar 的 Windows NSIS 安装包（<code>.exe</code>）：
+          </p>
+          <ol>
+            <li><strong>手动试编</strong>：进入仓库 <strong>Actions</strong> → 选择 <code>Build Windows Desktop (Tauri NSIS)</code> → 点击 <strong>Run workflow</strong>，完成后在底部 <strong>Artifacts</strong> 下载 <code>ai-chart-studio-windows-nsis-setup</code>。</li>
+            <li><strong>打标签自动发版</strong>：在本地执行以下命令，云端将自动构建并创建 GitHub Release 挂载 <code>.exe</code>：</li>
+          </ol>
+          <div class="code-block">
+            <div class="code-header">
+              <span>bash / PowerShell — 推送标签触发自动构建与 Release 发布</span>
+              <button type="button" class="copy-btn">复制</button>
+            </div>
+            <pre>git tag v0.1.0
+git push origin v0.1.0</pre>
+          </div>
+        </section>
+
+        <!-- FAQ -->
+        <section id="faq" class="doc-section">
+          <h2><span class="step-num">?</span>常见问题（FAQ）</h2>
+
+          <details class="faq-item" open>
+            <summary>为什么白天看美股时，右上角显示「休市静默」？</summary>
+            <div class="faq-body">
+              美股冬令时比北京时间晚 13 小时，盘后交易于北京时间 <code>09:00</code> 结束、盘前于 <code>17:00</code> 开始，因此北京时间 <code>09:00–17:00</code> 属于完全休市时段。系统会根据美东时区自动暂停实时轮询，但历史 K 线复盘、画线、AI 分析与回测完全不受影响，下午 <code>17:00</code> 后会自动恢复实时刷新。
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>国内网络访问美股或加密货币需要配置代理吗？</summary>
+            <div class="faq-body">
+              美股（新浪/腾讯容灾）与 A 股（东方财富/腾讯容灾）均支持国内免代理直连；若加密货币 Binance/OKX 节点在您当前网络下波动，可在启动前设置系统代理环境变量 <code>HTTPS_PROXY=http://127.0.0.1:7890</code>（桌面端会自动继承系统代理环境变量）。
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>如何在本地 Web 开发模式下启用 Stdio MCP？</summary>
+            <div class="faq-body">
+              在项目根目录创建 <code>.env.local</code>，写入 <code>ENABLE_LOCAL_MCP=true</code> 并重启 <code>npm run dev</code> 即可。如果使用 Tauri 桌面端或 <code>npm run start:standalone</code>，则默认自动启用。
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>AI 生成的自定义指标或回测脚本安全吗？会窃取我的 API Key 吗？</summary>
+            <div class="faq-body">
+              所有自定义脚本均运行在独立 <code>Blob</code> URL Web Worker 沙箱中：Worker 线程本身无法访问主线程 DOM 与 <code>localStorage</code>，且启动时永久抹除了 <code>fetch</code>、<code>WebSocket</code>、<code>XMLHttpRequest</code>、<code>indexedDB</code> 等全部网络与存储接口，死循环超过 2 秒会被立即强杀。
+            </div>
+          </details>
+        </section>
+
+        <footer class="footer">
+          <span>AI Chart Studio (BYOK) · 仅供技术分析与策略回测学习，不构成任何投资建议</span>
+          <a href="https://github.com/adjbangbangbangadj/TradingView-AI" target="_blank" rel="noopener noreferrer">
+            查看 GitHub 源码仓库 →
+          </a>
+        </footer>
+      </main>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
