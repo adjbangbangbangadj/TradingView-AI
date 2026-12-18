@@ -1,4 +1,5 @@
 import type { MarketType } from '../../types';
+import type { IndexFuturesRegion } from '../catalog';
 
 export type TradingSessionState = 'open' | 'extended' | 'closed';
 
@@ -54,9 +55,49 @@ export function getLocalClock(timestampMs: number, timeZone: string): LocalClock
  *     Mon-Fri 09:30–16:00 'open'
  *     Mon-Fri 04:00–09:30 & 16:00–20:00 'extended'
  *     else 'closed'
+ * - Commodity / Spot Metals (XAUUSD / XAGUSD / CME Globex, America/New_York 23x5):
+ *     Sun 18:00–24:00 'open'
+ *     Mon-Thu 00:00–17:00 & 18:00–24:00 'open' (17:00–18:00 daily settlement break 'closed')
+ *     Fri 00:00–17:00 'open'
+ *     Sat all day 'closed'
  */
+export function getIndexFuturesSession(region: IndexFuturesRegion, nowMs = Date.now()): TradingSessionState {
+  if (region === 'us_23x5') {
+    return getMarketSession('commodity', nowMs);
+  }
+  if (region === 'cn_cffex') {
+    return getMarketSession('cn_a_share', nowMs);
+  }
+  // hk_futures (Asia/Hong_Kong):
+  // Day session: Mon-Fri 09:15-12:00, 13:00-16:30
+  // Night T+1 session: Mon-Fri 17:15-24:00, Tue-Sat 00:00-03:00
+  const c = getLocalClock(nowMs, 'Asia/Hong_Kong');
+  const mins = c.hour * 60 + c.minute;
+  if (c.weekday === 0) return 'closed';
+  if (c.weekday === 6) return mins < 3 * 60 ? 'open' : 'closed';
+  if (c.weekday >= 2 && mins < 3 * 60) return 'open';
+  if (
+    (mins >= 9 * 60 + 15 && mins <= 12 * 60) ||
+    (mins >= 13 * 60 && mins <= 16 * 60 + 30) ||
+    mins >= 17 * 60 + 15
+  ) {
+    return 'open';
+  }
+  return 'closed';
+}
+
 export function getMarketSession(market: MarketType, nowMs = Date.now()): TradingSessionState {
   if (market === 'crypto') return 'open';
+
+  if (market === 'commodity' || market === 'index_futures') {
+    const c = getLocalClock(nowMs, 'America/New_York');
+    if (c.weekday === 6) return 'closed';
+    const mins = c.hour * 60 + c.minute;
+    if (c.weekday === 0) return mins >= 18 * 60 ? 'open' : 'closed';
+    if (c.weekday === 5) return mins < 17 * 60 ? 'open' : 'closed';
+    // Mon-Thu: daily 17:00-18:00 NY maintenance break
+    return mins >= 17 * 60 && mins < 18 * 60 ? 'closed' : 'open';
+  }
 
   if (market === 'cn_a_share') {
     const c = getLocalClock(nowMs, 'Asia/Shanghai');

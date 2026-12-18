@@ -1,0 +1,307 @@
+import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
+import { mapCommodityInstrument } from '../catalog';
+import { fetchWithRetry } from '../fetchWithRetry';
+import { parseChinaDateToUtcMs, parseEastmoneyKlines } from './eastmoneyAdapter';
+import { getMarketSession } from '../stream/sessions';
+import { TIMEFRAME_MS, type Candle, type Timeframe } from '../../types';
+
+const EM_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  Referer: 'https://quote.eastmoney.com/',
+  Connection: 'close',
+};
+
+const SINA_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  Referer: 'https://finance.sina.com.cn/',
+};
+
+interface EastmoneyKlineResponse {
+  rc?: number;
+  data?: {
+    code?: string;
+    name?: string;
+    preKPrice?: number;
+    klines?: string[];
+  } | null;
+}
+
+export interface SinaCommodityQuote {
+  price: number;
+  prevClose: number | null;
+  priceChangePercent: number | null;
+  high: number | null;
+  low: number | null;
+  open: number | null;
+  displayName?: string;
+}
+
+/**
+ * Parse Sina `hq.sinajs.cn/list=hf_XAU` response line:
+ * `var hq_str_hf_XAU="price,prevClose,bid,ask,high,low,time,prevSettle,open,...,date,name";`
+ */
+export function parseSinaCommodityQuote(body: string, sinaCode: string): SinaCommodityQuote | null {
+  const re = new RegExp(`hq_str_${sinaCode}\\s*=\\s*"([^"]*)"`);
+  const match = re.exec(body);
+  if (!match || !match[1]) return null;
+  const fields = match[1].split(',');
+  if (fields.length < 9) return null;
+
+  const price = Number(fields[0]);
+  if (!Number.isFinite(price) || price <= 0) return null;
+
+  const prevCloseCandidate = Number(fields[7] || fields[1]);
+  const prevClose = Number.isFinite(prevCloseCandidate) && prevCloseCandidate > 0 ? prevCloseCandidate : null;
+  const priceChangePercent =
+    prevClose !== null ? Number((((price - prevClose) / prevClose) * 100).toFixed(4)) : null;
+
+  const high = Number(fields[4]);
+  const low = Number(fields[5]);
+  const open = Number(fields[8]);
+  const displayName = fields[13]?.trim() || undefined;
+
+  return {
+    price,
+    prevClose,
+    priceChangePercent,
+    high: Number.isFinite(high) && high > 0 ? high : null,
+    low: Number.isFinite(low) && low > 0 ? low : null,
+    open: Number.isFinite(open) && open > 0 ? open : null,
+    displayName,
+  };
+}
+
+export async function fetchSinaCommodityQuote(
+  sinaCode: string,
+  signal?: AbortSignal,
+): Promise<SinaCommodityQuote | null> {
+  const url = `https://hq.sinajs.cn/list=${encodeURIComponent(sinaCode)}`;
+  const res = await fetchWithRetry(
+    url,
+    { headers: SINA_HEADERS },
+    { attempts: 2, timeoutMs: 5000, signal },
+  );
+  if (!res.ok) return null;
+  const buf = await res.arrayBuffer();
+  let text: string;
+  try {
+    text = new TextDecoder('gbk').decode(buf);
+  } catch {
+    text = new TextDecoder('utf-8').decode(buf);
+  }
+  return parseSinaCommodityQuote(text, sinaCode);
+}
+
+/**
+ * Convert Eastmoney intraday bar-close timestamps (e.g. 10:45 for 15m, 09:00 for 1h)
+ * into canonical UTC bar-open timestamps so 15m/1h/4h align deterministically with LiveCandleAggregator.
+ */
+export function normalizeCommodityIntradayCandles(candles: readonly Candle[], spanMs: number): Candle[] {
+  return candles.map((c) => ({
+    ...c,
+    timestamp: Math.floor((c.timestamp - spanMs) / spanMs) * spanMs,
+  }));
+}
+
+/**
+ * Deterministically aggregate 1h UTC-open candles into 4h UTC-open buckets.
+ */
+export function aggregateUtc4hCandles(candles1h: readonly Candle[]): Candle[] {
+  if (candles1h.length === 0) return [];
+  const span = TIMEFRAME_MS['4h'];
+  const sorted = [...candles1h].sort((a, b) => a.timestamp - b.timestamp);
+  const out: Candle[] = [];
+  let current: Candle | null = null;
+
+  for (const c of sorted) {
+    const bucketTs = Math.floor(c.timestamp / span) * span;
+    if (!current || current.timestamp !== bucketTs) {
+      if (current) out.push(current);
+      current = { ...c, timestamp: bucketTs };
+    } else {
+      current.high = Math.max(current.high, c.high);
+      current.low = Math.min(current.low, c.low);
+      current.close = c.close;
+      current.volume = Number((current.volume + c.volume).toFixed(6));
+    }
+  }
+  if (current) out.push(current);
+  return out;
+}
+
+async function fetchSinaDailyFallback(
+  sinaDailySymbol: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<Candle[]> {
+  const url = `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_DATA=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=${encodeURIComponent(sinaDailySymbol)}`;
+  const res = await fetchWithRetry(url, { headers: SINA_HEADERS }, { attempts: 2, timeoutMs: 6000, signal });
+  if (!res.ok) return [];
+  const text = await res.text();
+  const start = text.indexOf('[');
+  const end = text.lastIndexOf(']');
+  if (start === -1 || end === -1 || end <= start) return [];
+  const rows = JSON.parse(text.slice(start, end + 1)) as Array<{
+    date?: string;
+    open?: string;
+    high?: string;
+    low?: string;
+    close?: string;
+    volume?: string;
+  }>;
+  const out: Candle[] = [];
+  for (const r of rows) {
+    if (!r.date) continue;
+    const timestamp = parseChinaDateToUtcMs(r.date);
+    const open = Number(r.open);
+    const high = Number(r.high);
+    const low = Number(r.low);
+    const close = Number(r.close);
+    const volume = Number(r.volume ?? 0);
+    if ([timestamp, open, high, low, close].every(Number.isFinite)) {
+      out.push({ timestamp, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0 });
+    }
+  }
+  return out.slice(-limit);
+}
+
+function kltForCommodityTimeframe(tf: Timeframe): string {
+  switch (tf) {
+    case '15m':
+      return '15';
+    case '1h':
+    case '4h':
+      return '60';
+    case '1d':
+      return '101';
+  }
+}
+
+export const commodityAdapter: MarketAdapter = {
+  capabilities: {
+    providerId: 'eastmoney_commodity',
+    market: 'commodity',
+    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    realtimeMode: 'poll',
+    requiresKey: false,
+  },
+
+  async fetchKlines({ symbol, timeframe, limit, endTime, signal }: FetchKlinesParams): Promise<Candle[]> {
+    const spec = mapCommodityInstrument(symbol);
+    if (!spec) {
+      throw new MarketProviderError(
+        'INVALID_SYMBOL',
+        `暂不支持的贵金属/大宗代码 "${symbol}"，请输入 XAUUSD、XAGUSD、GC、SI 或 WTI`,
+        'eastmoney_commodity',
+        400,
+      );
+    }
+
+    const upstreamLimit = timeframe === '4h' ? Math.min(1000, limit * 4 + 8) : Math.min(1000, limit);
+    const endParam = endTime
+      ? new Date(endTime + 8 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '')
+      : '20500101';
+    const url =
+      `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(spec.secid)}` +
+      `&klt=${kltForCommodityTimeframe(timeframe)}&fqt=0&lmt=${upstreamLimit}&end=${endParam}` +
+      `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56`;
+
+    let candles: Candle[] = [];
+    let primaryErr: unknown = null;
+
+    try {
+      const res = await fetchWithRetry(
+        url,
+        { headers: EM_HEADERS },
+        { attempts: 3, timeoutMs: 7000, signal },
+      );
+      if (!res.ok) {
+        throw new MarketProviderError(
+          'UPSTREAM_ERROR',
+          `东方财富国际贵金属接口异常 (HTTP ${res.status})`,
+          'eastmoney_commodity',
+          502,
+        );
+      }
+      const json = (await res.json()) as EastmoneyKlineResponse;
+      const rows = json.data?.klines;
+      if (rows && rows.length > 0) {
+        const raw = parseEastmoneyKlines(rows);
+        if (timeframe === '15m') {
+          candles = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['15m']);
+        } else if (timeframe === '1h') {
+          candles = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['1h']);
+        } else if (timeframe === '4h') {
+          const normalized1h = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['1h']);
+          candles = aggregateUtc4hCandles(normalized1h);
+        } else {
+          candles = raw;
+        }
+      }
+    } catch (err) {
+      primaryErr = err;
+    }
+
+    if (candles.length === 0 && timeframe === '1d') {
+      try {
+        candles = await fetchSinaDailyFallback(spec.sinaDailySymbol, limit, signal);
+      } catch {
+        // surface primaryErr below
+      }
+    }
+
+    if (candles.length === 0) {
+      if (primaryErr instanceof MarketProviderError) throw primaryErr;
+      throw new MarketProviderError(
+        'EMPTY_DATA',
+        `未获取到 ${spec.symbol}（${spec.displayName}）的 ${timeframe} K 线数据${primaryErr instanceof Error ? `：${primaryErr.message}` : ''}`,
+        'eastmoney_commodity',
+        502,
+      );
+    }
+
+    const filtered = endTime ? candles.filter((c) => c.timestamp < endTime) : candles;
+    return filtered.slice(-limit);
+  },
+
+  async fetchTicker({ symbol, signal }): Promise<TickerSnapshot> {
+    const spec = mapCommodityInstrument(symbol);
+    if (!spec) {
+      throw new MarketProviderError(
+        'INVALID_SYMBOL',
+        `暂不支持的贵金属/大宗代码 "${symbol}"`,
+        'eastmoney_commodity',
+        400,
+      );
+    }
+
+    const session = getMarketSession('commodity');
+    const quote = await fetchSinaCommodityQuote(spec.sinaCode, signal);
+    if (quote) {
+      return {
+        lastPrice: quote.price,
+        priceChangePercent: quote.priceChangePercent,
+        displayName: quote.displayName ?? spec.displayName,
+        marketState: session === 'open' ? 'open' : 'closed',
+      };
+    }
+
+    // Fallback to latest daily kline close
+    const bars = await this.fetchKlines({ symbol: spec.symbol, timeframe: '1d', limit: 2, signal });
+    const last = bars.at(-1);
+    const prev = bars.length >= 2 ? bars.at(-2) : undefined;
+    if (!last) {
+      throw new MarketProviderError('EMPTY_DATA', `无法获取 ${spec.symbol} 最新行情`, 'eastmoney_commodity', 502);
+    }
+    const pct =
+      prev && prev.close > 0 ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(4)) : null;
+    return {
+      lastPrice: last.close,
+      priceChangePercent: pct,
+      displayName: spec.displayName,
+      marketState: session === 'open' ? 'open' : 'closed',
+    };
+  },
+};

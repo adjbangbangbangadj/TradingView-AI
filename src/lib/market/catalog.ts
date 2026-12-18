@@ -65,6 +65,43 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
       { symbol: '300750', label: '300750 宁德', displayName: '宁德时代' },
     ],
   },
+  commodity: {
+    id: 'commodity',
+    label: '贵金属',
+    shortLabel: '贵金属',
+    defaultProvider: 'eastmoney_commodity',
+    providers: ['eastmoney_commodity'],
+    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    defaultSymbol: 'XAUUSD',
+    placeholder: '输入 XAUUSD / XAGUSD / GC',
+    watchlist: [
+      { symbol: 'XAUUSD', label: 'XAU/USD 现货黄金', displayName: '伦敦金（现货黄金）' },
+      { symbol: 'XAGUSD', label: 'XAG/USD 现货白银', displayName: '伦敦银（现货白银）' },
+      { symbol: 'GC', label: 'COMEX黄金', displayName: 'COMEX 黄金期货' },
+      { symbol: 'SI', label: 'COMEX白银', displayName: 'COMEX 白银期货' },
+      { symbol: 'WTI', label: 'WTI原油', displayName: 'NYMEX WTI 原油' },
+    ],
+  },
+  index_futures: {
+    id: 'index_futures',
+    label: '股指期货',
+    shortLabel: '股指',
+    defaultProvider: 'eastmoney_futures',
+    providers: ['eastmoney_futures'],
+    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    defaultSymbol: 'NQ',
+    placeholder: '输入 NQ / ES / IF / HSI',
+    watchlist: [
+      { symbol: 'NQ', label: 'NQ 纳指', displayName: '小型纳指100期货' },
+      { symbol: 'ES', label: 'ES 标普', displayName: '小型标普500期货' },
+      { symbol: 'YM', label: 'YM 道指', displayName: '小型道指期货' },
+      { symbol: 'IF', label: 'IF 沪深300', displayName: '沪深300股指主连' },
+      { symbol: 'IC', label: 'IC 中证500', displayName: '中证500股指主连' },
+      { symbol: 'IH', label: 'IH 上证50', displayName: '上证50股指主连' },
+      { symbol: 'IM', label: 'IM 中证1000', displayName: '中证1000股指主连' },
+      { symbol: 'HSI', label: 'HSI 恒指', displayName: '恒生指数期货主力' },
+    ],
+  },
 };
 
 export const PROVIDER_META: Record<
@@ -78,6 +115,8 @@ export const PROVIDER_META: Record<
   alpaca: { id: 'alpaca', name: 'Alpaca IEX (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
   polygon: { id: 'polygon', name: 'Polygon.io (BYOD Key)', market: 'us_stock', realtimeMode: 'poll', requiresKey: true },
   eastmoney: { id: 'eastmoney', name: '东方财富公开行情 (前复权)', market: 'cn_a_share', realtimeMode: 'poll', requiresKey: false },
+  eastmoney_commodity: { id: 'eastmoney_commodity', name: '国际贵金属/大宗 (免费默认)', market: 'commodity', realtimeMode: 'poll', requiresKey: false },
+  eastmoney_futures: { id: 'eastmoney_futures', name: '全球/国内股指期货 (免费默认)', market: 'index_futures', realtimeMode: 'poll', requiresKey: false },
   custom_http: { id: 'custom_http', name: '本地自定义 HTTP 桥接 (AkShare)', market: 'cn_a_share', realtimeMode: 'poll', requiresKey: false },
 };
 
@@ -101,6 +140,31 @@ export function normalizeSymbolForMarket(market: MarketType, raw: string): strin
   if (market === 'us_stock') {
     if (!/^[A-Z][A-Z0-9.-]{0,9}$/.test(s)) return null;
     return s;
+  }
+
+  if (market === 'commodity') {
+    const clean = s.replace(/[/\-_\s]/g, '');
+    if (clean === 'XAU' || clean === 'XAUUSD' || clean === 'GOLD' || clean === 'LONDONGOLD') return 'XAUUSD';
+    if (clean === 'XAG' || clean === 'XAGUSD' || clean === 'SILVER' || clean === 'LONDONSILVER') return 'XAGUSD';
+    if (clean === 'GC' || clean === 'GC00Y' || clean === 'COMEXGOLD') return 'GC';
+    if (clean === 'SI' || clean === 'SI00Y' || clean === 'COMEXSILVER') return 'SI';
+    if (clean === 'WTI' || clean === 'CL' || clean === 'CL00Y' || clean === 'USOIL') return 'WTI';
+    if (!/^[A-Z0-9]{2,12}$/.test(clean)) return null;
+    return clean;
+  }
+
+  if (market === 'index_futures') {
+    const clean = s.replace(/[/\-_\s]/g, '');
+    if (clean === 'NQ' || clean === 'NQ00Y' || clean === 'MNQ' || clean === 'NASDAQ' || clean === 'NDX') return 'NQ';
+    if (clean === 'ES' || clean === 'ES00Y' || clean === 'MES' || clean === 'SP500' || clean === 'SPX') return 'ES';
+    if (clean === 'YM' || clean === 'YM00Y' || clean === 'MYM' || clean === 'DOW' || clean === 'DJI') return 'YM';
+    if (clean === 'IF' || clean === 'IFM' || clean === 'IF0' || clean === 'HS300') return 'IF';
+    if (clean === 'IC' || clean === 'ICM' || clean === 'IC0' || clean === 'ZZ500') return 'IC';
+    if (clean === 'IH' || clean === 'IHM' || clean === 'IH0' || clean === 'SZ50') return 'IH';
+    if (clean === 'IM' || clean === 'IMM' || clean === 'IM0' || clean === 'ZZ1000') return 'IM';
+    if (clean === 'HSI' || clean === 'HSIM' || clean === 'HSI0') return 'HSI';
+    if (!/^[A-Z0-9]{2,12}$/.test(clean)) return null;
+    return clean;
   }
 
   // cn_a_share: accept "600519", "SH600519", "600519.SH", "sz000001", "1.600519"
@@ -128,6 +192,138 @@ export function mapAShareSecid(code: string): { marketPrefix: '1' | '0'; exchang
   return { marketPrefix: '0', exchange: 'SZ', secid: `0.${clean}` };
 }
 
+export interface CommodityInstrumentSpec {
+  symbol: string;
+  secid: string;
+  sinaCode: string;
+  sinaDailySymbol: string;
+  displayName: string;
+}
+
+const COMMODITY_SPECS: Record<string, CommodityInstrumentSpec> = {
+  XAUUSD: {
+    symbol: 'XAUUSD',
+    secid: '122.XAU',
+    sinaCode: 'hf_XAU',
+    sinaDailySymbol: 'XAU',
+    displayName: '伦敦金（现货黄金）',
+  },
+  XAGUSD: {
+    symbol: 'XAGUSD',
+    secid: '122.XAG',
+    sinaCode: 'hf_XAG',
+    sinaDailySymbol: 'XAG',
+    displayName: '伦敦银（现货白银）',
+  },
+  GC: {
+    symbol: 'GC',
+    secid: '101.GC00Y',
+    sinaCode: 'hf_GC',
+    sinaDailySymbol: 'GC',
+    displayName: 'COMEX 黄金期货',
+  },
+  SI: {
+    symbol: 'SI',
+    secid: '101.SI00Y',
+    sinaCode: 'hf_SI',
+    sinaDailySymbol: 'SI',
+    displayName: 'COMEX 白银期货',
+  },
+  WTI: {
+    symbol: 'WTI',
+    secid: '102.CL00Y',
+    sinaCode: 'hf_CL',
+    sinaDailySymbol: 'CL',
+    displayName: 'NYMEX WTI 原油',
+  },
+};
+
+export function mapCommodityInstrument(raw: string): CommodityInstrumentSpec | null {
+  const norm = normalizeSymbolForMarket('commodity', raw);
+  if (!norm) return null;
+  return COMMODITY_SPECS[norm] ?? null;
+}
+
+export type IndexFuturesRegion = 'us_23x5' | 'cn_cffex' | 'hk_futures';
+
+export interface IndexFuturesInstrumentSpec {
+  symbol: string;
+  secid: string;
+  sinaCode?: string;
+  sinaInnerSymbol?: string;
+  region: IndexFuturesRegion;
+  displayName: string;
+}
+
+const INDEX_FUTURES_SPECS: Record<string, IndexFuturesInstrumentSpec> = {
+  NQ: {
+    symbol: 'NQ',
+    secid: '103.NQ00Y',
+    sinaCode: 'hf_NQ',
+    region: 'us_23x5',
+    displayName: '小型纳指100期货',
+  },
+  ES: {
+    symbol: 'ES',
+    secid: '103.ES00Y',
+    sinaCode: 'hf_ES',
+    region: 'us_23x5',
+    displayName: '小型标普500期货',
+  },
+  YM: {
+    symbol: 'YM',
+    secid: '103.YM00Y',
+    sinaCode: 'hf_YM',
+    region: 'us_23x5',
+    displayName: '小型道指期货',
+  },
+  IF: {
+    symbol: 'IF',
+    secid: '220.IFM',
+    sinaCode: 'CFF_RE_IF0',
+    sinaInnerSymbol: 'IF0',
+    region: 'cn_cffex',
+    displayName: '沪深300股指主连',
+  },
+  IC: {
+    symbol: 'IC',
+    secid: '220.ICM',
+    sinaCode: 'CFF_RE_IC0',
+    sinaInnerSymbol: 'IC0',
+    region: 'cn_cffex',
+    displayName: '中证500股指主连',
+  },
+  IH: {
+    symbol: 'IH',
+    secid: '220.IHM',
+    sinaCode: 'CFF_RE_IH0',
+    sinaInnerSymbol: 'IH0',
+    region: 'cn_cffex',
+    displayName: '上证50股指主连',
+  },
+  IM: {
+    symbol: 'IM',
+    secid: '220.IMM',
+    sinaCode: 'CFF_RE_IM0',
+    sinaInnerSymbol: 'IM0',
+    region: 'cn_cffex',
+    displayName: '中证1000股指主连',
+  },
+  HSI: {
+    symbol: 'HSI',
+    secid: '134.HSI_M',
+    sinaCode: 'hf_HSI',
+    region: 'hk_futures',
+    displayName: '恒生指数期货主力',
+  },
+};
+
+export function mapIndexFuturesInstrument(raw: string): IndexFuturesInstrumentSpec | null {
+  const norm = normalizeSymbolForMarket('index_futures', raw);
+  if (!norm) return null;
+  return INDEX_FUTURES_SPECS[norm] ?? null;
+}
+
 export function getDisplayNameForSymbol(market: MarketType, symbol: string): string | undefined {
   return MARKET_META[market].watchlist.find((w) => w.symbol === symbol)?.displayName;
 }
@@ -135,6 +331,12 @@ export function getDisplayNameForSymbol(market: MarketType, symbol: string): str
 export function getPrecisionForInstrument(market: MarketType, symbol: string): { price: number; volume: number } {
   if (market === 'cn_a_share') return { price: 2, volume: 0 };
   if (market === 'us_stock') return { price: 2, volume: 0 };
+  if (market === 'commodity') return { price: 2, volume: 0 };
+  if (market === 'index_futures') {
+    if (symbol === 'YM' || symbol === 'HSI') return { price: 0, volume: 0 };
+    if (symbol === 'IF' || symbol === 'IC' || symbol === 'IH' || symbol === 'IM') return { price: 1, volume: 0 };
+    return { price: 2, volume: 0 };
+  }
   if (symbol === 'SOLUSDT') return { price: 3, volume: 2 };
   return { price: 2, volume: 3 };
 }

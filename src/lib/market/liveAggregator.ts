@@ -57,6 +57,15 @@ export function alignCandleTimestamp(
     return Math.floor(timestampMs / span) * span;
   }
 
+  if (market === 'commodity' || market === 'index_futures') {
+    if (timeframe === '1d') {
+      const c = getLocalClock(timestampMs, CN_TZ);
+      return chinaLocalToUtcMs(c.year, c.month, c.day, 0, 0);
+    }
+    const span = TIMEFRAME_MS[timeframe];
+    return Math.floor(timestampMs / span) * span;
+  }
+
   if (market === 'cn_a_share') {
     const c = getLocalClock(timestampMs, CN_TZ);
     if (timeframe === '1d') {

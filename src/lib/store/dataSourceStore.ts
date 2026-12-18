@@ -88,6 +88,8 @@ export const useDataSourceStore = create<DataSourceState>()(
       getSourceForMarket: (market) => {
         const s = get();
         if (market === 'crypto') return { provider: s.cryptoProvider };
+        if (market === 'commodity') return { provider: 'eastmoney_commodity' };
+        if (market === 'index_futures') return { provider: 'eastmoney_futures' };
         if (market === 'us_stock') {
           if (s.usStockProvider === 'finnhub') {
             return { provider: 'finnhub', ...(s.finnhubApiKey ? { apiKey: s.finnhubApiKey } : {}) };

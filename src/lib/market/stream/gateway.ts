@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { startCnAShareRelay } from './cnAShareRelay';
+import { startCommodityRelay } from './commodityRelay';
 import { startCryptoRelay } from './cryptoRelay';
 import { startCustomBridgeRelay } from './customRelay';
+import { startIndexFuturesRelay } from './indexFuturesRelay';
 import { startUsStockRelay } from './usStockRelay';
 import type { MarketStreamEvent, UpstreamRelayContext, UpstreamRelayHandle } from './types';
 import { MARKETS, PROVIDERS, TIMEFRAMES } from '../../types';
@@ -23,6 +25,8 @@ function defaultRelayStarter(ctx: UpstreamRelayContext): UpstreamRelayHandle {
   if (provider === 'custom_http') return startCustomBridgeRelay(ctx);
   if (market === 'crypto') return startCryptoRelay(ctx);
   if (market === 'us_stock') return startUsStockRelay(ctx);
+  if (market === 'commodity') return startCommodityRelay(ctx);
+  if (market === 'index_futures') return startIndexFuturesRelay(ctx);
   return startCnAShareRelay(ctx);
 }
 

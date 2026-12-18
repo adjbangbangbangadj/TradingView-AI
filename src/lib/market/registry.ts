@@ -1,9 +1,11 @@
 import type { MarketAdapter } from './adapter';
 import { alpacaAdapter } from './adapters/alpacaAdapter';
 import { binanceAdapter } from './adapters/binanceAdapter';
+import { commodityAdapter } from './adapters/commodityAdapter';
 import { customBridgeAdapter } from './adapters/customBridgeAdapter';
 import { eastmoneyAdapter } from './adapters/eastmoneyAdapter';
 import { finnhubAdapter } from './adapters/finnhubAdapter';
+import { indexFuturesAdapter } from './adapters/indexFuturesAdapter';
 import { okxAdapter } from './adapters/okxAdapter';
 import { polygonAdapter } from './adapters/polygonAdapter';
 import { yahooAdapter } from './adapters/yahooAdapter';
@@ -18,6 +20,8 @@ const ADAPTER_MAP: Record<ProviderId, MarketAdapter> = {
   alpaca: alpacaAdapter,
   polygon: polygonAdapter,
   eastmoney: eastmoneyAdapter,
+  eastmoney_commodity: commodityAdapter,
+  eastmoney_futures: indexFuturesAdapter,
   custom_http: customBridgeAdapter,
 };
 
