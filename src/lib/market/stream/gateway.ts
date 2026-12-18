@@ -13,6 +13,7 @@ const streamBodySchema = z.object({
   provider: z.enum(PROVIDERS),
   symbol: z.string().min(1).max(20),
   timeframe: z.enum(TIMEFRAMES),
+  feed: z.enum(['iex', 'sip']).optional(),
   customBaseUrl: z.string().max(500).optional(),
   customStreamUrl: z.string().max(500).optional(),
   upstreamOverrideUrl: z.string().max(500).optional(),
@@ -59,6 +60,10 @@ export async function handleMarketStreamPost(
   // Keys travel strictly in request headers (never in URL query params, never logged!)
   const apiKey = req.headers.get('x-provider-key')?.trim() || undefined;
   const apiSecret = req.headers.get('x-provider-secret')?.trim() || undefined;
+  const realtimeApiKey = req.headers.get('x-realtime-key')?.trim() || undefined;
+  const headerFeed = req.headers.get('x-provider-feed')?.trim().toLowerCase();
+  const feed: 'iex' | 'sip' | undefined =
+    parsed.data.feed ?? (headerFeed === 'sip' ? 'sip' : headerFeed === 'iex' ? 'iex' : undefined);
 
   const encoder = new TextEncoder();
   const ac = new AbortController();
@@ -110,6 +115,8 @@ export async function handleMarketStreamPost(
           ...parsed.data,
           apiKey,
           apiSecret,
+          realtimeApiKey,
+          feed,
         },
         signal: ac.signal,
         emit,

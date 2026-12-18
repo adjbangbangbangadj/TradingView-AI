@@ -1,9 +1,10 @@
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
+import { resampleFixedMinutes } from '../aggregate';
 import { mapCommodityInstrument } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
 import { parseChinaDateToUtcMs, parseEastmoneyKlines } from './eastmoneyAdapter';
 import { getMarketSession } from '../stream/sessions';
-import { TIMEFRAME_MS, type Candle, type Timeframe } from '../../types';
+import { TIMEFRAME_MS, TIMEFRAMES, type Candle, type Timeframe } from '../../types';
 
 const EM_HEADERS = {
   'User-Agent':
@@ -169,8 +170,16 @@ async function fetchSinaDailyFallback(
 
 function kltForCommodityTimeframe(tf: Timeframe): string {
   switch (tf) {
+    case '1m':
+    case '2m':
+    case '3m':
+      return '1';
+    case '5m':
+      return '5';
     case '15m':
       return '15';
+    case '30m':
+      return '30';
     case '1h':
     case '4h':
       return '60';
@@ -183,7 +192,7 @@ export const commodityAdapter: MarketAdapter = {
   capabilities: {
     providerId: 'eastmoney_commodity',
     market: 'commodity',
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     realtimeMode: 'poll',
     requiresKey: false,
   },
@@ -199,12 +208,13 @@ export const commodityAdapter: MarketAdapter = {
       );
     }
 
-    const upstreamLimit = timeframe === '4h' ? Math.min(1000, limit * 4 + 8) : Math.min(1000, limit);
+    const mult = timeframe === '4h' ? 4 : timeframe === '3m' ? 3 : timeframe === '2m' ? 2 : 1;
+    const upstreamLimit = mult > 1 ? Math.min(1000, limit * mult + 10) : Math.min(1000, limit);
     const endParam = endTime
       ? new Date(endTime + 8 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '')
       : '20500101';
-    const url =
-      `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(spec.secid)}` +
+    const path =
+      `/api/qt/stock/kline/get?secid=${encodeURIComponent(spec.secid)}` +
       `&klt=${kltForCommodityTimeframe(timeframe)}&fqt=0&lmt=${upstreamLimit}&end=${endParam}` +
       `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56`;
 
@@ -213,9 +223,18 @@ export const commodityAdapter: MarketAdapter = {
 
     try {
       const res = await fetchWithRetry(
-        url,
+        `https://push2his.eastmoney.com${path}`,
         { headers: EM_HEADERS },
-        { attempts: 3, timeoutMs: 7000, signal },
+        {
+          attempts: 4,
+          timeoutMs: 5000,
+          fallbackUrls: [
+            `https://82.push2his.eastmoney.com${path}`,
+            `https://33.push2his.eastmoney.com${path}`,
+            `https://62.push2his.eastmoney.com${path}`,
+          ],
+          signal,
+        },
       );
       if (!res.ok) {
         throw new MarketProviderError(
@@ -229,10 +248,13 @@ export const commodityAdapter: MarketAdapter = {
       const rows = json.data?.klines;
       if (rows && rows.length > 0) {
         const raw = parseEastmoneyKlines(rows);
-        if (timeframe === '15m') {
-          candles = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['15m']);
-        } else if (timeframe === '1h') {
-          candles = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['1h']);
+        if (timeframe === '1m') {
+          candles = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['1m']);
+        } else if (timeframe === '2m' || timeframe === '3m') {
+          const open1m = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['1m']);
+          candles = resampleFixedMinutes(open1m, timeframe === '2m' ? 2 : 3, 'utc');
+        } else if (timeframe === '5m' || timeframe === '15m' || timeframe === '30m' || timeframe === '1h') {
+          candles = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS[timeframe]);
         } else if (timeframe === '4h') {
           const normalized1h = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['1h']);
           candles = aggregateUtc4hCandles(normalized1h);

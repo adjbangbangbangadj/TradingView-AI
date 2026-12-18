@@ -1,9 +1,9 @@
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
-import { aggregateTradingDayCandles } from '../aggregate';
+import { aggregateTradingDayCandles, resampleFixedMinutes } from '../aggregate';
 import { normalizeSymbolForMarket } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
-import { yahooAdapter } from './yahooAdapter';
-import type { Candle, Timeframe } from '../../types';
+import { eastmoneyUsAdapter } from './eastmoneyUsAdapter';
+import { TIMEFRAMES, type Candle, type Timeframe } from '../../types';
 
 interface FinnhubQuoteResponse {
   c?: number; // current price
@@ -30,8 +30,16 @@ interface FinnhubCandleResponse {
 
 function finnhubResolution(tf: Timeframe): { res: string; lookbackSec: number } {
   switch (tf) {
+    case '1m':
+    case '2m':
+    case '3m':
+      return { res: '1', lookbackSec: 5 * 86400 };
+    case '5m':
+      return { res: '5', lookbackSec: 14 * 86400 };
     case '15m':
       return { res: '15', lookbackSec: 25 * 86400 };
+    case '30m':
+      return { res: '30', lookbackSec: 45 * 86400 };
     case '1h':
       return { res: '60', lookbackSec: 90 * 86400 };
     case '4h':
@@ -41,18 +49,11 @@ function finnhubResolution(tf: Timeframe): { res: string; lookbackSec: number } 
   }
 }
 
-/**
- * Finnhub US Stock adapter:
- * - Real-time quote via `/api/v1/quote` (available on Finnhub free tier)
- * - Real-time live trades via `wss://ws.finnhub.io?token=<key>` on the client
- * - Historical klines try `/api/v1/stock/candle` first; if Finnhub free tier returns 403,
- *   seamlessly falls back to Yahoo Finance for historical bars while preserving real-time Finnhub WS!
- */
 export const finnhubAdapter: MarketAdapter = {
   capabilities: {
     providerId: 'finnhub',
     market: 'us_stock',
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     realtimeMode: 'ws',
     requiresKey: true,
   },
@@ -99,7 +100,7 @@ export const finnhubAdapter: MarketAdapter = {
     // Validate the key via /quote, then seamlessly hydrate history from Yahoo Finance!
     if (res.status === 403) {
       const quote = await finnhubAdapter.fetchTicker({ symbol: clean, apiKey: key, signal });
-      const hist = await yahooAdapter.fetchKlines({ symbol: clean, timeframe, limit, endTime, signal });
+      const hist = await eastmoneyUsAdapter.fetchKlines({ symbol: clean, timeframe, limit, endTime, signal });
       if (hist.length > 0 && Number.isFinite(quote.lastPrice) && quote.lastPrice > 0) {
         const last = hist[hist.length - 1]!;
         last.close = quote.lastPrice;
@@ -115,7 +116,7 @@ export const finnhubAdapter: MarketAdapter = {
 
     const json = (await res.json()) as FinnhubCandleResponse;
     if (json.s !== 'ok' || !json.t?.length) {
-      return yahooAdapter.fetchKlines({ symbol: clean, timeframe, limit, endTime, signal });
+      return eastmoneyUsAdapter.fetchKlines({ symbol: clean, timeframe, limit, endTime, signal });
     }
 
     let candles: Candle[] = [];
@@ -137,7 +138,9 @@ export const finnhubAdapter: MarketAdapter = {
         });
       }
     }
-    if (timeframe === '4h') {
+    if (timeframe === '2m' || timeframe === '3m') {
+      candles = resampleFixedMinutes(candles, timeframe === '2m' ? 2 : 3, 'ny_session');
+    } else if (timeframe === '4h') {
       candles = aggregateTradingDayCandles(candles, 4, 'America/New_York');
     }
     return candles.slice(-limit);

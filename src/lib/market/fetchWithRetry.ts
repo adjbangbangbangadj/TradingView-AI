@@ -1,3 +1,6 @@
+import { fetch as undiciFetch } from 'undici';
+import { getServerProxyAgent } from './stream/wsFactory';
+
 export interface RetryFetchOptions {
   /** Total attempts including the first one. Default 3. */
   attempts?: number;
@@ -7,6 +10,8 @@ export interface RetryFetchOptions {
   fallbackUrls?: readonly string[];
   /** Caller abort signal. */
   signal?: AbortSignal;
+  /** Opt in to HTTPS_PROXY / HTTP_PROXY via undici ProxyAgent (e.g. Alpaca / Yahoo REST). */
+  useProxy?: boolean;
 }
 
 function isAbortFromCaller(signal?: AbortSignal): boolean {
@@ -41,11 +46,18 @@ export async function fetchWithRetry(
       : timeoutSignal;
 
     try {
-      const res = await fetch(url, {
-        ...init,
-        cache: 'no-store',
-        signal: combinedSignal,
-      });
+      const dispatcher = opts.useProxy ? getServerProxyAgent(url) : undefined;
+      const res = dispatcher
+        ? ((await undiciFetch(url, {
+            ...(init as Parameters<typeof undiciFetch>[1]),
+            dispatcher,
+            signal: combinedSignal,
+          })) as unknown as Response)
+        : await fetch(url, {
+            ...init,
+            cache: 'no-store',
+            signal: combinedSignal,
+          });
       // Retry on transient 502/503/504 gateway glitches if we have attempts left
       if ((res.status === 502 || res.status === 503 || res.status === 504) && i < attempts - 1) {
         await new Promise((r) => setTimeout(r, 250 * (i + 1)));

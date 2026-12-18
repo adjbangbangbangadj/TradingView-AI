@@ -5,6 +5,7 @@ import { CheckCircle2, Database, Eye, EyeOff, Loader2, Wifi, X, XCircle, Zap } f
 import { testMarketDataSource, type DataSourceTestResult } from '@/lib/market/client';
 import {
   useDataSourceStore,
+  type AlpacaFeedId,
   type CryptoProviderId,
   type UsStockProviderId,
 } from '@/lib/store/dataSourceStore';
@@ -16,6 +17,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   const finnhubApiKey = useDataSourceStore((s) => s.finnhubApiKey);
   const alpacaApiKey = useDataSourceStore((s) => s.alpacaApiKey);
   const alpacaApiSecret = useDataSourceStore((s) => s.alpacaApiSecret);
+  const alpacaFeed = useDataSourceStore((s) => s.alpacaFeed);
   const polygonApiKey = useDataSourceStore((s) => s.polygonApiKey);
   const cnAShareProvider = useDataSourceStore((s) => s.cnAShareProvider);
   const customBridgeUrl = useDataSourceStore((s) => s.customBridgeUrl);
@@ -30,6 +32,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
   const [finnKey, setFinnKey] = useState(finnhubApiKey);
   const [alpKey, setAlpKey] = useState(alpacaApiKey);
   const [alpSecret, setAlpSecret] = useState(alpacaApiSecret);
+  const [alpFeed, setAlpFeed] = useState<AlpacaFeedId>(alpacaFeed);
   const [polyKey, setPolyKey] = useState(polygonApiKey);
   const [cnProv, setCnProv] = useState<'eastmoney' | 'custom_http'>(cnAShareProvider);
   const [bridgeUrl, setBridgeUrl] = useState(customBridgeUrl);
@@ -48,6 +51,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
     setFinnKey(finnhubApiKey);
     setAlpKey(alpacaApiKey);
     setAlpSecret(alpacaApiSecret);
+    setAlpFeed(alpacaFeed);
     setPolyKey(polygonApiKey);
     setCnProv(cnAShareProvider);
     setBridgeUrl(customBridgeUrl);
@@ -62,6 +66,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
     finnhubApiKey,
     alpacaApiKey,
     alpacaApiSecret,
+    alpacaFeed,
     polygonApiKey,
     cnAShareProvider,
     customBridgeUrl,
@@ -79,6 +84,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
       symbol: string;
       apiKey?: string;
       apiSecret?: string;
+      feed?: AlpacaFeedId;
       customBaseUrl?: string;
     },
   ) => {
@@ -103,6 +109,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
       finnhubApiKey: finnKey,
       alpacaApiKey: alpKey,
       alpacaApiSecret: alpSecret,
+      alpacaFeed: alpFeed,
       polygonApiKey: polyKey,
     });
     setCnAShareConfig(cnProv, bridgeUrl, bridgeKey, bridgeStreamUrl);
@@ -156,6 +163,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
             ? polyKey
             : undefined,
     apiSecret: usProv === 'alpaca' ? alpSecret : undefined,
+    feed: usProv === 'alpaca' ? alpFeed : undefined,
   });
 
   return (
@@ -207,32 +215,16 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setUsProv('yahoo')}
-                data-testid="ds-us-yahoo"
+                onClick={() => setUsProv('eastmoney_us')}
+                data-testid="ds-us-eastmoney_us"
                 className={`rounded-md border px-3 py-2 text-left text-xs transition ${
-                  usProv === 'yahoo'
-                    ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
-                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <div className="font-semibold">Yahoo Finance</div>
-                <div className="text-[10px] opacity-75">免费零密钥（默认·轮询）</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setUsProv('finnhub')}
-                data-testid="ds-us-finnhub"
-                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
-                  usProv === 'finnhub'
+                  usProv === 'eastmoney_us'
                     ? 'border-emerald-500 bg-emerald-500/15 text-emerald-100'
                     : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <div className="flex items-center gap-1 font-semibold">
-                  Finnhub <Zap className="h-3 w-3 text-emerald-400" />
-                </div>
-                <div className="text-[10px] opacity-75">免费 Key · 实时逐笔 WS</div>
+                <div className="font-semibold">东方财富美股</div>
+                <div className="text-[10px] opacity-75">默认 · 免 Key 国内直连 + SSE</div>
               </button>
 
               <button
@@ -246,9 +238,9 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                 }`}
               >
                 <div className="flex items-center gap-1 font-semibold">
-                  Alpaca IEX <Zap className="h-3 w-3 text-emerald-400" />
+                  Alpaca Markets <Zap className="h-3 w-3 text-emerald-400" />
                 </div>
-                <div className="text-[10px] opacity-75">免费 Key+Secret · 历史+实时 WS</div>
+                <div className="text-[10px] opacity-75">免费 Key · 历史 + 实时 IEX WS</div>
               </button>
 
               <button
@@ -262,61 +254,61 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                 }`}
               >
                 <div className="font-semibold">Polygon.io</div>
-                <div className="text-[10px] opacity-75">BYOD Key（原生 4h）</div>
+                <div className="text-[10px] opacity-75">BYOD Key（全 9 周期原生）</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setUsProv('yahoo')}
+                data-testid="ds-us-yahoo"
+                className={`rounded-md border px-3 py-2 text-left text-xs transition ${
+                  usProv === 'yahoo'
+                    ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="font-semibold">Yahoo Finance</div>
+                <div className="text-[10px] opacity-75">需代理备用（免 Key）</div>
               </button>
             </div>
 
-            {usProv === 'finnhub' && (
-              <div className="mt-3 space-y-1.5">
-                <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-300">Finnhub API Key（免费注册获取）</span>
-                  <div className="relative">
-                    <input
-                      type={showKey ? 'text' : 'password'}
-                      value={finnKey}
-                      onChange={(e) => setFinnKey(e.target.value)}
-                      data-testid="finnhub-key-input"
-                      placeholder="填入 Finnhub Token"
-                      className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-8 pl-3 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowKey((v) => !v)}
-                      className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400"
-                    >
-                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </label>
-                <p className="text-[10px] text-slate-400">
-                  直连 <code className="text-emerald-300">wss://ws.finnhub.io</code> 实时成交推送并自动合成当前周期 K 线；历史 K 线在免费版下自动无缝回退 Yahoo 补齐。
-                </p>
-              </div>
-            )}
-
             {usProv === 'alpaca' && (
-              <div className="mt-3 space-y-2">
+              <div className="mt-3 space-y-2 rounded-md border border-slate-800/80 bg-slate-950/60 p-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] text-slate-300">Alpaca API Key ID</span>
+                    <input
+                      type="text"
+                      value={alpKey}
+                      onChange={(e) => setAlpKey(e.target.value)}
+                      data-testid="alpaca-key-input"
+                      placeholder="PK..."
+                      className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] text-slate-300">行情 Feed（免费选 IEX）</span>
+                    <select
+                      value={alpFeed}
+                      onChange={(e) => setAlpFeed(e.target.value as AlpacaFeedId)}
+                      data-testid="alpaca-feed-select"
+                      className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="iex">iex（免费 Basic 计划推荐）</option>
+                      <option value="sip">sip（付费全市场合并流）</option>
+                    </select>
+                  </label>
+                </div>
                 <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-300">Alpaca API Key ID</span>
-                  <input
-                    type="text"
-                    value={alpKey}
-                    onChange={(e) => setAlpKey(e.target.value)}
-                    data-testid="alpaca-key-input"
-                    placeholder="PK..."
-                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-[11px] text-slate-300">Alpaca Secret Key</span>
+                  <span className="mb-1 block text-[11px] text-slate-300">Alpaca API Secret Key</span>
                   <div className="relative">
                     <input
                       type={showKey ? 'text' : 'password'}
                       value={alpSecret}
                       onChange={(e) => setAlpSecret(e.target.value)}
                       data-testid="alpaca-secret-input"
-                      placeholder="填入 Alpaca Secret"
-                      className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-8 pl-3 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                      placeholder="填入 Alpaca Secret Key"
+                      className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-8 pl-2.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -328,7 +320,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                   </div>
                 </label>
                 <p className="text-[10px] text-slate-400">
-                  同时使用 Alpaca IEX 历史 K 线（原生支持 15m/1h/4h/1d）与 <code className="text-emerald-300">wss://stream.data.alpaca.markets/v2/iex</code> 实时逐笔流。
+                  支持全 9 周期原生历史 REST 与 <code className="text-emerald-300">wss://stream.data.alpaca.markets/v2/{alpFeed}</code> 实时逐笔流（自动适配 HTTPS_PROXY）。
                 </p>
               </div>
             )}
@@ -353,6 +345,33 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                   </button>
                 </div>
               </label>
+            )}
+
+            {usProv !== 'alpaca' && (
+              <div className="mt-3 rounded-md border border-slate-800/70 bg-slate-950/40 p-2.5">
+                <label className="block">
+                  <span className="mb-1 flex items-center justify-between text-[11px] text-slate-300">
+                    <span>可选：Finnhub 实时 WS Key（留空则自动走东方财富美股 SSE / 快照）</span>
+                  </span>
+                  <div className="relative">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={finnKey}
+                      onChange={(e) => setFinnKey(e.target.value)}
+                      data-testid="finnhub-key-input"
+                      placeholder="可选：填入 Finnhub Token 升级为逐笔 WS"
+                      className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-8 pl-2.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((v) => !v)}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400"
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </label>
+              </div>
             )}
             {renderResult('us')}
           </section>

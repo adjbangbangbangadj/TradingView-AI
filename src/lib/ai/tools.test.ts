@@ -29,7 +29,8 @@ describe('tool Zod schemas', () => {
     expect(addIndicatorSchema.safeParse({ name: 'EMA', params: [20, 50], pane: 'main' }).success).toBe(true);
     expect(addIndicatorSchema.safeParse({ name: 'UNKNOWN' }).success).toBe(false);
     expect(switchTimeframeSchema.safeParse({ timeframe: '4h' }).success).toBe(true);
-    expect(switchTimeframeSchema.safeParse({ timeframe: '5m' }).success).toBe(false);
+    expect(switchTimeframeSchema.safeParse({ timeframe: '5m' }).success).toBe(true);
+    expect(switchTimeframeSchema.safeParse({ timeframe: '7m' }).success).toBe(false);
     expect(clearAiDrawingsSchema.safeParse({}).success).toBe(true);
   });
 

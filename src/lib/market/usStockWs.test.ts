@@ -163,17 +163,14 @@ describe('Finnhub & Alpaca REST adapters', () => {
       .mockResolvedValueOnce(new Response('{"error":"access denied"}', { status: 403 }))
       // 2) Finnhub /quote succeeds with real-time quote 215.5
       .mockResolvedValueOnce(new Response(JSON.stringify({ c: 215.5, dp: 1.8 }), { status: 200 }))
-      // 3) Yahoo Finance fallback history
+      // 3) Eastmoney US fallback history
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            chart: {
-              result: [
-                {
-                  timestamp: [t0],
-                  indicators: { quote: [{ open: [210], high: [212], low: [209], close: [211], volume: [1000] }] },
-                },
-              ],
+            data: {
+              code: 'AAPL',
+              name: '苹果',
+              klines: ['2026-01-05,210,211,212,209,1000'],
             },
           }),
           { status: 200 },

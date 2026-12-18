@@ -10,14 +10,21 @@ export interface MarketRequestOptions {
   endTime?: number;
   apiKey?: string;
   apiSecret?: string;
+  feed?: 'iex' | 'sip';
   customBaseUrl?: string;
   signal?: AbortSignal;
 }
 
-function buildHeaders(apiKey?: string, apiSecret?: string, customBaseUrl?: string): Record<string, string> {
+function buildHeaders(
+  apiKey?: string,
+  apiSecret?: string,
+  customBaseUrl?: string,
+  feed?: 'iex' | 'sip',
+): Record<string, string> {
   const h: Record<string, string> = {};
   if (apiKey?.trim()) h['x-provider-key'] = apiKey.trim();
   if (apiSecret?.trim()) h['x-provider-secret'] = apiSecret.trim();
+  if (feed) h['x-provider-feed'] = feed;
   if (customBaseUrl?.trim()) h['x-provider-url'] = customBaseUrl.trim();
   return h;
 }
@@ -33,7 +40,7 @@ export async function fetchMarketKlines(opts: MarketRequestOptions): Promise<Can
   if (opts.endTime) qs.set('endTime', String(opts.endTime));
 
   const res = await fetch(`/api/market/klines?${qs.toString()}`, {
-    headers: buildHeaders(opts.apiKey, opts.apiSecret, opts.customBaseUrl),
+    headers: buildHeaders(opts.apiKey, opts.apiSecret, opts.customBaseUrl, opts.feed),
     cache: 'no-store',
     signal: opts.signal,
   });
@@ -62,7 +69,7 @@ export async function fetchMarketTicker(
 
   try {
     const res = await fetch(`/api/market/ticker?${qs.toString()}`, {
-      headers: buildHeaders(opts.apiKey, opts.apiSecret, opts.customBaseUrl),
+      headers: buildHeaders(opts.apiKey, opts.apiSecret, opts.customBaseUrl, opts.feed),
       cache: 'no-store',
       signal: opts.signal,
     });
@@ -89,6 +96,7 @@ export async function testMarketDataSource(params: {
   symbol: string;
   apiKey?: string;
   apiSecret?: string;
+  feed?: 'iex' | 'sip';
   customBaseUrl?: string;
 }): Promise<DataSourceTestResult> {
   const res = await fetch('/api/market/test', {

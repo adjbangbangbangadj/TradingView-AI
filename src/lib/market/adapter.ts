@@ -55,6 +55,7 @@ export interface FetchKlinesParams {
   endTime?: number;
   apiKey?: string;
   apiSecret?: string;
+  feed?: 'iex' | 'sip';
   customBaseUrl?: string;
   signal?: AbortSignal;
 }

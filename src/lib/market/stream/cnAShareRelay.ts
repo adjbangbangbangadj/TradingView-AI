@@ -15,26 +15,31 @@ export interface EastmoneyQuoteTick {
   price: number;
   dayVolume?: number;
   priceChangePercent?: number;
+  decimals?: number;
 }
 
 /**
- * Parse Eastmoney push2 live frame (`f43`=price*100, `f47`=dayVolume, `f59`=decimals, `f170`=changePct*100).
- * Some SSE frames send partial diffs (only changed fields); returns null if `f43` is not a valid price.
+ * Parse Eastmoney push2 live frame (`f43`=price*10^f59, `f47`=dayVolume, `f59`=decimals, `f170`=changePct*100).
+ * Some SSE frames send partial diffs (only changed fields, omitting `f59`); pass `fallbackDecimals`
+ * cached from earlier frames so US stocks (`f59=3`) never accidentally fall back to `/ 100`.
  */
-export function parseEastmoneyPushData(raw: unknown): EastmoneyQuoteTick | null {
+export function parseEastmoneyPushData(raw: unknown, fallbackDecimals = 2): EastmoneyQuoteTick | null {
   if (!raw || typeof raw !== 'object') return null;
   const data = (raw as { data?: Record<string, unknown> }).data;
   if (!data || typeof data !== 'object') return null;
   const f43 = Number(data.f43);
   if (!Number.isFinite(f43) || f43 <= 0) return null;
 
-  const scale = Number.isFinite(Number(data.f59)) && Number(data.f59) >= 0 ? 10 ** Number(data.f59) : 100;
+  const rawDec = data.f59 !== undefined && data.f59 !== null && data.f59 !== '' ? Number(data.f59) : Number.NaN;
+  const decimals = Number.isFinite(rawDec) && rawDec >= 0 && rawDec <= 6 ? rawDec : fallbackDecimals;
+  const scale = 10 ** decimals;
   const price = Number((f43 / scale).toFixed(4));
   const f47 = Number(data.f47);
   const f170 = Number(data.f170);
 
   return {
     price,
+    decimals,
     ...(Number.isFinite(f47) && f47 >= 0 ? { dayVolume: f47 } : {}),
     ...(Number.isFinite(f170) ? { priceChangePercent: Number((f170 / 100).toFixed(2)) } : {}),
   };

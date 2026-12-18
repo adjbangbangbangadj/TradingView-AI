@@ -1,7 +1,7 @@
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
 import { normalizeSymbolForMarket } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
-import type { Candle, Timeframe } from '../../types';
+import { TIMEFRAMES, type Candle, type Timeframe } from '../../types';
 
 interface PolygonAggsResponse {
   status?: string;
@@ -11,8 +11,18 @@ interface PolygonAggsResponse {
 
 function polygonSpec(tf: Timeframe): { mult: number; span: string; lookbackDays: number } {
   switch (tf) {
+    case '1m':
+      return { mult: 1, span: 'minute', lookbackDays: 7 };
+    case '2m':
+      return { mult: 2, span: 'minute', lookbackDays: 10 };
+    case '3m':
+      return { mult: 3, span: 'minute', lookbackDays: 14 };
+    case '5m':
+      return { mult: 5, span: 'minute', lookbackDays: 21 };
     case '15m':
       return { mult: 15, span: 'minute', lookbackDays: 30 };
+    case '30m':
+      return { mult: 30, span: 'minute', lookbackDays: 60 };
     case '1h':
       return { mult: 1, span: 'hour', lookbackDays: 90 };
     case '4h':
@@ -26,7 +36,7 @@ export const polygonAdapter: MarketAdapter = {
   capabilities: {
     providerId: 'polygon',
     market: 'us_stock',
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     realtimeMode: 'poll',
     requiresKey: true,
   },
@@ -56,7 +66,7 @@ export const polygonAdapter: MarketAdapter = {
     const res = await fetchWithRetry(
       url,
       { headers: { Authorization: `Bearer ${key}` } },
-      { attempts: 2, timeoutMs: 8000, signal },
+      { attempts: 2, timeoutMs: 8000, signal, useProxy: true },
     );
 
     if (res.status === 401 || res.status === 403) {

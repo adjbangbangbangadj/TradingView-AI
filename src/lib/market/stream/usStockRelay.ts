@@ -1,35 +1,67 @@
-import { alpacaAdapter } from '../adapters/alpacaAdapter';
+import { redactSecret } from '../../ai/providerConfig';
+import { alpacaAdapter, normalizeAlpacaFeed } from '../adapters/alpacaAdapter';
+import { eastmoneyUsAdapter, parseEastmoneyUsQuote } from '../adapters/eastmoneyUsAdapter';
 import { finnhubAdapter } from '../adapters/finnhubAdapter';
 import { polygonAdapter } from '../adapters/polygonAdapter';
 import { yahooAdapter } from '../adapters/yahooAdapter';
+import { resolveEastmoneyUsSecid } from '../eastmoneyUsSecid';
 import { parseAlpacaFrames, parseFinnhubTrades } from '../usStockWs';
+import { parseEastmoneyPushData } from './cnAShareRelay';
 import { getMarketSession } from './sessions';
 import { createServerWebSocket, type ServerWebSocketLike } from './wsFactory';
 import type { UpstreamRelayContext, UpstreamRelayHandle } from './types';
 
 const FINNHUB_WS_BASE = 'wss://ws.finnhub.io';
-const ALPACA_IEX_WS = 'wss://stream.data.alpaca.markets/v2/iex';
+const EM_UT = 'fa5fd1943c7b386f172d6893dbfba10b';
+const EM_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  Referer: 'https://quote.eastmoney.com/',
+  Accept: 'text/event-stream, application/json',
+};
+
+function sanitizeMsg(msg: string, ...secrets: Array<string | undefined>): string {
+  let out = msg;
+  for (const s of secrets) {
+    if (s) out = redactSecret(out, s);
+  }
+  return out;
+}
 
 /**
  * Server-side US Stock real-time relay:
- * - Finnhub WS (free BYOD key, server-side connection, zero key leakage)
- * - Alpaca IEX WS (free BYOD key+secret, server-side connection)
- * - Fallback: session-aware lightweight quote polling every 4s during US regular/extended hours,
- *   and quiet `market_closed` outside trading hours.
+ * 1. `provider === 'alpaca'` -> Alpaca Markets WS (`wss://stream.data.alpaca.markets/v2/{feed}`),
+ *    strictly closing old WS on `abort` (Basic tier = 1 concurrent WS) and redacting Key+Secret.
+ * 2. `provider` is `eastmoney_us`/`polygon`/`yahoo` + Finnhub key (`realtimeApiKey` or `provider === 'finnhub'`) ->
+ *    Finnhub Free WS (`tick_delta`).
+ * 3. Default (zero-key domestic direct) -> Eastmoney US SSE (`push2.eastmoney.com/api/qt/stock/sse`,
+ *    dynamic `f59` decimal scaling with cached precision across diff frames, `day_cumulative`),
+ *    degrading to 2s single-quote snapshot polling on SSE drop.
+ * 4. Outside US trading hours (regular/extended) -> quiet `market_closed` (re-checks every 60s).
  */
 export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext): UpstreamRelayHandle {
   const sym = params.symbol.toUpperCase();
   const provider = params.provider;
   const apiKey = params.apiKey?.trim();
   const apiSecret = params.apiSecret?.trim();
+  const realtimeApiKey = params.realtimeApiKey?.trim();
+  const feed = normalizeAlpacaFeed(params.feed);
+
+  const useAlpacaWs = provider === 'alpaca' && Boolean(apiKey && apiSecret);
+  const finnhubKey = provider === 'finnhub' ? apiKey : !useAlpacaWs ? realtimeApiKey : undefined;
+  const useFinnhubWs = Boolean(finnhubKey);
 
   let closed = false;
   let ws: ServerWebSocketLike | null = null;
+  let sseAbort: AbortController | null = null;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let sessionTimer: ReturnType<typeof setInterval> | null = null;
   let authFailed = false;
+  let cachedDecimals = 3;
+  let lastDayVol: number | undefined;
+  let resolvedSecid: string | null = null;
 
   const dropWs = () => {
     if (connectTimer) clearTimeout(connectTimer);
@@ -38,7 +70,7 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     const old = ws;
     ws = null;
     try {
-      if (provider === 'finnhub' && old.readyState === 1) {
+      if (useFinnhubWs && old.readyState === 1) {
         old.send(JSON.stringify({ type: 'unsubscribe', symbol: sym }));
       }
     } catch {
@@ -51,22 +83,82 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     }
   };
 
+  const stopSse = () => {
+    sseAbort?.abort();
+    sseAbort = null;
+  };
+
   const stopPolling = () => {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
   };
 
+  const emitEastmoneyTick = (price: number, dayVol?: number, pct?: number) => {
+    if (dayVol !== undefined) lastDayVol = dayVol;
+    emit({
+      type: 'tick',
+      market: 'us_stock',
+      symbol: sym,
+      price,
+      timestamp: Date.now(),
+      volume: dayVol ?? lastDayVol,
+      volumeMode: 'day_cumulative',
+      ...(pct !== undefined ? { priceChangePercent: pct } : {}),
+    });
+  };
+
+  const ensureSecid = async (): Promise<string | null> => {
+    if (resolvedSecid) return resolvedSecid;
+    try {
+      const r = await resolveEastmoneyUsSecid(sym, signal);
+      resolvedSecid = r.secid;
+      return resolvedSecid;
+    } catch {
+      return null;
+    }
+  };
+
   const pollQuoteOnce = async () => {
     if (closed) return;
     try {
+      if (provider === 'eastmoney_us' || (!useAlpacaWs && !useFinnhubWs && provider !== 'polygon' && provider !== 'yahoo')) {
+        const secid = await ensureSecid();
+        if (secid && !closed) {
+          const url = `https://push2.eastmoney.com/api/qt/stock/get?fields=f43,f47,f58,f59,f60,f170&secid=${encodeURIComponent(secid)}&ut=${EM_UT}&invt=2`;
+          const res = await fetch(url, {
+            headers: { ...EM_HEADERS, Connection: 'close' },
+            cache: 'no-store',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+          });
+          if (res.ok && !closed) {
+            const q = parseEastmoneyUsQuote(await res.json(), cachedDecimals);
+            if (q) {
+              cachedDecimals = q.decimals;
+              emitEastmoneyTick(q.price, q.dayVolume, q.priceChangePercent ?? undefined);
+              return;
+            }
+          }
+        }
+      }
+
       const snap =
-        provider === 'finnhub' && apiKey
-          ? await finnhubAdapter.fetchTicker({ symbol: sym, apiKey, signal })
-          : provider === 'alpaca' && apiKey && apiSecret
-            ? await alpacaAdapter.fetchTicker({ symbol: sym, apiKey, apiSecret, signal })
+        useAlpacaWs
+          ? await alpacaAdapter.fetchTicker({
+              symbol: sym,
+              apiKey,
+              apiSecret,
+              feed,
+              customBaseUrl: params.customBaseUrl,
+              signal,
+            })
+          : useFinnhubWs && finnhubKey
+            ? await finnhubAdapter.fetchTicker({ symbol: sym, apiKey: finnhubKey, signal })
             : provider === 'polygon' && apiKey
               ? await polygonAdapter.fetchTicker({ symbol: sym, apiKey, signal })
-              : await yahooAdapter.fetchTicker({ symbol: sym, signal });
+              : provider === 'yahoo'
+                ? await yahooAdapter.fetchTicker({ symbol: sym, signal })
+                : await eastmoneyUsAdapter.fetchTicker({ symbol: sym, signal });
+
       if (!closed && Number.isFinite(snap.lastPrice) && snap.lastPrice > 0) {
         emit({
           type: 'tick',
@@ -84,37 +176,117 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     }
   };
 
-  const startQuotePolling = (message?: string) => {
+  const startQuotePolling = (message?: string, intervalMs = 2000) => {
     if (pollTimer || closed) return;
     emit({
       type: 'status',
       state: 'fallback_poll',
-      provider,
-      message: message ?? '盘中轻量快照 (4s)',
+      provider: provider === 'eastmoney_us' ? 'eastmoney_us' : provider,
+      message: message ?? `美股盘中快照 (${Math.round(intervalMs / 1000)}s)`,
     });
     void pollQuoteOnce();
-    pollTimer = setInterval(() => void pollQuoteOnce(), 4000);
+    pollTimer = setInterval(() => void pollQuoteOnce(), intervalMs);
+  };
+
+  const connectEastmoneyUsSse = async () => {
+    if (closed) return;
+    stopSse();
+    const ac = new AbortController();
+    sseAbort = ac;
+
+    let url = params.upstreamOverrideUrl;
+    if (!url) {
+      const secid = await ensureSecid();
+      if (!secid || closed || ac.signal.aborted) {
+        startQuotePolling('美股盘中 2s 快照', 2000);
+        return;
+      }
+      url = `https://push2.eastmoney.com/api/qt/stock/sse?fields=f43,f47,f59,f170&secid=${encodeURIComponent(secid)}&ut=${EM_UT}&invt=2`;
+    }
+
+    try {
+      const res = await fetch(url, {
+        headers: EM_HEADERS,
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, ac.signal]),
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`Eastmoney US SSE HTTP ${res.status}`);
+      }
+      stopPolling();
+      emit({ type: 'status', state: 'connected', provider: 'eastmoney_us_sse', message: '东方财富美股 SSE 实时' });
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+
+      while (!closed && !ac.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue;
+          try {
+            const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+            if (params.upstreamOverrideUrl && parsed.type === 'tick') {
+              emit(parsed as unknown as Parameters<typeof emit>[0]);
+              continue;
+            }
+            const q = parseEastmoneyPushData(parsed, cachedDecimals);
+            if (q) {
+              if (typeof q.decimals === 'number') cachedDecimals = q.decimals;
+              emitEastmoneyTick(q.price, q.dayVolume, q.priceChangePercent);
+            }
+          } catch {
+            /* skip malformed SSE frame */
+          }
+        }
+      }
+    } catch {
+      /* fall through to fallback polling + retry */
+    }
+
+    if (closed || signal.aborted) return;
+    startQuotePolling('东财美股 SSE 重连中，已切换 2s 快照', 2000);
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!closed && getMarketSession('us_stock') !== 'closed') {
+        void connectEastmoneyUsSse();
+      }
+    }, 15_000);
   };
 
   const connectWs = () => {
     if (closed || authFailed) return;
-    if (!apiKey || (provider !== 'finnhub' && provider !== 'alpaca')) {
-      startQuotePolling();
+
+    // Default US stock zero-key path: Eastmoney US SSE (or 2s snapshot fallback)
+    if (!useAlpacaWs && !useFinnhubWs) {
+      if (provider === 'eastmoney_us' || params.upstreamOverrideUrl) {
+        void connectEastmoneyUsSse();
+      } else {
+        startQuotePolling('美股盘中轻量快照 (4s)', 4000);
+      }
       return;
     }
 
     dropWs();
     const url =
       params.upstreamOverrideUrl ??
-      (provider === 'finnhub'
-        ? `${FINNHUB_WS_BASE}?token=${encodeURIComponent(apiKey)}`
-        : ALPACA_IEX_WS);
+      (useAlpacaWs
+        ? `wss://stream.data.alpaca.markets/v2/${feed}`
+        : `${FINNHUB_WS_BASE}?token=${encodeURIComponent(finnhubKey!)}`);
 
     let socket: ServerWebSocketLike;
     try {
       socket = createServerWebSocket(url);
     } catch {
-      startQuotePolling('WS 连接受阻，已降级 4s 快照');
+      startQuotePolling('WS 连接受阻，已降级快照轮询', 3000);
       return;
     }
     ws = socket;
@@ -122,7 +294,7 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     connectTimer = setTimeout(() => {
       if (ws === socket && !closed) {
         dropWs();
-        startQuotePolling('WS 连接超时，已降级 4s 快照');
+        startQuotePolling('WS 连接超时，已降级快照轮询', 3000);
       }
     }, 6000);
 
@@ -132,11 +304,11 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
       connectTimer = null;
       stopPolling();
 
-      if (provider === 'finnhub') {
+      if (useFinnhubWs) {
         socket.send(JSON.stringify({ type: 'subscribe', symbol: sym }));
         emit({ type: 'status', state: 'connected', provider: 'finnhub' });
       } else {
-        socket.send(JSON.stringify({ action: 'auth', key: apiKey, secret: apiSecret ?? '' }));
+        socket.send(JSON.stringify({ action: 'auth', key: apiKey!, secret: apiSecret! }));
       }
     });
 
@@ -149,7 +321,7 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
         return;
       }
 
-      if (provider === 'finnhub') {
+      if (useFinnhubWs) {
         for (const t of parseFinnhubTrades(parsed, sym)) {
           emit({
             type: 'tick',
@@ -166,11 +338,21 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
         if (res.authError) {
           authFailed = true;
           dropWs();
-          emit({ type: 'status', state: 'fallback_poll', provider: 'alpaca', message: res.authError });
+          emit({
+            type: 'status',
+            state: 'fallback_poll',
+            provider: 'alpaca',
+            message: sanitizeMsg(res.authError, apiKey, apiSecret),
+          });
           return;
         }
         if (res.authenticated) {
-          emit({ type: 'status', state: 'connected', provider: 'alpaca' });
+          emit({
+            type: 'status',
+            state: 'connected',
+            provider: 'alpaca',
+            message: `Alpaca ${feed.toUpperCase()} 实时 WS`,
+          });
           try {
             socket.send(JSON.stringify({ action: 'subscribe', trades: [sym] }));
           } catch {
@@ -198,11 +380,11 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     socket.addEventListener('close', () => {
       if (ws !== socket || closed || authFailed) return;
       dropWs();
-      startQuotePolling('WS 断开，已降级快照并尝试重连');
+      startQuotePolling('WS 已断开，重连中', 3000);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
-        if (getMarketSession('us_stock') !== 'closed' || params.upstreamOverrideUrl) {
+        if (!closed && getMarketSession('us_stock') !== 'closed') {
           connectWs();
         }
       }, 6000);
@@ -211,30 +393,33 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
 
   const evaluateSession = () => {
     if (closed) return;
-    const session = params.upstreamOverrideUrl ? 'open' : getMarketSession('us_stock');
+    if (params.upstreamOverrideUrl) {
+      connectWs();
+      return;
+    }
+    const session = getMarketSession('us_stock');
     if (session === 'closed') {
       dropWs();
+      stopSse();
       stopPolling();
       emit({
         type: 'status',
         state: 'market_closed',
         provider,
-        message: '美股休市（盘中/盘前盘后自动恢复）',
+        message: '美股休市中（盘前 04:00 / 常规 09:30–16:00 / 盘后至 20:00 美东）',
       });
       return;
     }
-
-    if ((provider === 'finnhub' && apiKey) || (provider === 'alpaca' && apiKey && apiSecret)) {
-      if (!ws && !authFailed) connectWs();
-    } else {
-      startQuotePolling(session === 'extended' ? '美股盘前/盘后快照 (4s)' : '美股盘中快照 (4s)');
+    if (!ws && !sseAbort && !pollTimer) {
+      connectWs();
     }
   };
 
-  const close = () => {
+  const cleanup = () => {
     if (closed) return;
     closed = true;
     dropWs();
+    stopSse();
     stopPolling();
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -242,9 +427,12 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     sessionTimer = null;
   };
 
-  signal.addEventListener('abort', close, { once: true });
-  evaluateSession();
-  sessionTimer = setInterval(evaluateSession, 60_000);
+  signal.addEventListener('abort', cleanup, { once: true });
 
-  return { close };
+  evaluateSession();
+  if (!params.upstreamOverrideUrl) {
+    sessionTimer = setInterval(evaluateSession, 60_000);
+  }
+
+  return { close: cleanup };
 }

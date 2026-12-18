@@ -1,4 +1,6 @@
-import type { MarketType, ProviderId, RealtimeMode, Timeframe } from '../types';
+import { TIMEFRAMES, type MarketType, type ProviderId, type RealtimeMode, type Timeframe } from '../types';
+
+const CN_A_SHARE_TIMEFRAMES: readonly Timeframe[] = TIMEFRAMES.filter((tf) => tf !== '4h');
 
 export interface WatchlistPreset {
   symbol: string;
@@ -25,7 +27,7 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
     shortLabel: 'Crypto',
     defaultProvider: 'binance',
     providers: ['binance', 'okx'],
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     defaultSymbol: 'BTCUSDT',
     placeholder: '输入币对如 BNBUSDT',
     watchlist: [
@@ -38,11 +40,11 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
     id: 'us_stock',
     label: '美股',
     shortLabel: 'US',
-    defaultProvider: 'yahoo',
-    providers: ['yahoo', 'finnhub', 'alpaca', 'polygon'],
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    defaultProvider: 'eastmoney_us',
+    providers: ['eastmoney_us', 'alpaca', 'polygon', 'yahoo', 'finnhub'],
+    supportedTimeframes: TIMEFRAMES,
     defaultSymbol: 'AAPL',
-    placeholder: '输入代码如 TSLA',
+    placeholder: '输入代码如 TSLA / BRK.B',
     watchlist: [
       { symbol: 'AAPL', label: 'AAPL', displayName: 'Apple Inc.' },
       { symbol: 'NVDA', label: 'NVDA', displayName: 'NVIDIA Corp.' },
@@ -56,7 +58,7 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
     shortLabel: 'A股',
     defaultProvider: 'eastmoney',
     providers: ['eastmoney', 'custom_http'],
-    supportedTimeframes: ['15m', '1h', '1d'],
+    supportedTimeframes: CN_A_SHARE_TIMEFRAMES,
     defaultSymbol: '600519',
     placeholder: '输入6位代码如 601318',
     watchlist: [
@@ -71,7 +73,7 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
     shortLabel: '贵金属',
     defaultProvider: 'eastmoney_commodity',
     providers: ['eastmoney_commodity'],
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     defaultSymbol: 'XAUUSD',
     placeholder: '输入 XAUUSD / XAGUSD / GC',
     watchlist: [
@@ -88,7 +90,7 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
     shortLabel: '股指',
     defaultProvider: 'eastmoney_futures',
     providers: ['eastmoney_futures'],
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     defaultSymbol: 'NQ',
     placeholder: '输入 NQ / ES / IF / HSI',
     watchlist: [
@@ -110,10 +112,11 @@ export const PROVIDER_META: Record<
 > = {
   binance: { id: 'binance', name: 'Binance Public', market: 'crypto', realtimeMode: 'ws', requiresKey: false },
   okx: { id: 'okx', name: 'OKX Public WS', market: 'crypto', realtimeMode: 'ws', requiresKey: false },
-  yahoo: { id: 'yahoo', name: 'Yahoo Finance (免费默认)', market: 'us_stock', realtimeMode: 'poll', requiresKey: false },
-  finnhub: { id: 'finnhub', name: 'Finnhub (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
-  alpaca: { id: 'alpaca', name: 'Alpaca IEX (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
+  eastmoney_us: { id: 'eastmoney_us', name: '东方财富美股 (默认 · 免 Key 国内直连)', market: 'us_stock', realtimeMode: 'poll', requiresKey: false },
+  alpaca: { id: 'alpaca', name: 'Alpaca Markets (免费 Key · 实时 IEX WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
   polygon: { id: 'polygon', name: 'Polygon.io (BYOD Key)', market: 'us_stock', realtimeMode: 'poll', requiresKey: true },
+  yahoo: { id: 'yahoo', name: 'Yahoo Finance (需代理备用)', market: 'us_stock', realtimeMode: 'poll', requiresKey: false },
+  finnhub: { id: 'finnhub', name: 'Finnhub (免费实时 WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
   eastmoney: { id: 'eastmoney', name: '东方财富公开行情 (前复权)', market: 'cn_a_share', realtimeMode: 'poll', requiresKey: false },
   eastmoney_commodity: { id: 'eastmoney_commodity', name: '国际贵金属/大宗 (免费默认)', market: 'commodity', realtimeMode: 'poll', requiresKey: false },
   eastmoney_futures: { id: 'eastmoney_futures', name: '全球/国内股指期货 (免费默认)', market: 'index_futures', realtimeMode: 'poll', requiresKey: false },
@@ -360,8 +363,17 @@ export function toOkxInstId(symbol: string): string {
  */
 export function toOkxChannel(tf: Timeframe): string {
   switch (tf) {
+    case '1m':
+    case '2m':
+      return 'candle1m';
+    case '3m':
+      return 'candle3m';
+    case '5m':
+      return 'candle5m';
     case '15m':
       return 'candle15m';
+    case '30m':
+      return 'candle30m';
     case '1h':
       return 'candle1H';
     case '4h':

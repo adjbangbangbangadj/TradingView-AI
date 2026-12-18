@@ -12,6 +12,7 @@ const testBodySchema = z.object({
   symbol: z.string().min(1).max(20),
   apiKey: z.string().max(500).optional(),
   apiSecret: z.string().max(500).optional(),
+  feed: z.enum(['iex', 'sip']).optional(),
   customBaseUrl: z.string().max(500).optional(),
 });
 
@@ -36,7 +37,7 @@ export async function POST(req: Request) {
     );
   }
 
-  const { market, provider, symbol, apiKey, apiSecret, customBaseUrl } = parsed.data;
+  const { market, provider, symbol, apiKey, apiSecret, feed, customBaseUrl } = parsed.data;
   const trimmedKey = apiKey?.trim() || undefined;
   const trimmedSecret = apiSecret?.trim() || undefined;
   const adapter = resolveAdapter(market, provider);
@@ -64,6 +65,7 @@ export async function POST(req: Request) {
       limit: 10,
       apiKey: trimmedKey,
       apiSecret: trimmedSecret,
+      feed,
       customBaseUrl: customBaseUrl?.trim() || undefined,
       signal: AbortSignal.timeout(12_000),
     });

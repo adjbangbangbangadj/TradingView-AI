@@ -4,6 +4,7 @@ import { binanceAdapter } from './adapters/binanceAdapter';
 import { commodityAdapter } from './adapters/commodityAdapter';
 import { customBridgeAdapter } from './adapters/customBridgeAdapter';
 import { eastmoneyAdapter } from './adapters/eastmoneyAdapter';
+import { eastmoneyUsAdapter } from './adapters/eastmoneyUsAdapter';
 import { finnhubAdapter } from './adapters/finnhubAdapter';
 import { indexFuturesAdapter } from './adapters/indexFuturesAdapter';
 import { okxAdapter } from './adapters/okxAdapter';
@@ -15,6 +16,7 @@ import type { MarketType, ProviderId } from '../types';
 const ADAPTER_MAP: Record<ProviderId, MarketAdapter> = {
   binance: binanceAdapter,
   okx: okxAdapter,
+  eastmoney_us: eastmoneyUsAdapter,
   yahoo: yahooAdapter,
   finnhub: finnhubAdapter,
   alpaca: alpacaAdapter,

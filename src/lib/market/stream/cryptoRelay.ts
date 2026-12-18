@@ -87,6 +87,10 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let currentExchange: 'binance' | 'okx' = primary;
   let consecutiveFailures = 0;
+  let lastSubBarTs: number | null = null;
+  let lastSubBarVol = 0;
+  const isComposite2m = tf === '2m';
+  const binanceStreamTf = isComposite2m ? '1m' : tf;
 
   const clearWsTimers = () => {
     if (connectTimer) clearTimeout(connectTimer);
@@ -188,7 +192,7 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
     const url =
       params.upstreamOverrideUrl ??
       (exchange === 'binance'
-        ? `${BINANCE_WS_BASE}/${sym.toLowerCase()}@kline_${tf}`
+        ? `${BINANCE_WS_BASE}/${sym.toLowerCase()}@kline_${binanceStreamTf}`
         : OKX_WS_URL);
 
     let socket: ServerWebSocketLike;
@@ -269,19 +273,37 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
           : parseOkxWsPayload(parsed);
 
       if (tick) {
-        emit({
-          type: 'tick',
-          market: 'crypto',
-          symbol: sym,
-          price: tick.price,
-          timestamp: tick.timestamp,
-          volume: tick.volume,
-          volumeMode: 'bar_replace',
-          barOpen: tick.barOpen,
-          barHigh: tick.barHigh,
-          barLow: tick.barLow,
-          barTimestamp: tick.barTimestamp,
-        });
+        if (isComposite2m) {
+          const volDelta =
+            lastSubBarTs === tick.barTimestamp
+              ? Math.max(0, tick.volume - lastSubBarVol)
+              : tick.volume;
+          lastSubBarTs = tick.barTimestamp;
+          lastSubBarVol = tick.volume;
+          emit({
+            type: 'tick',
+            market: 'crypto',
+            symbol: sym,
+            price: tick.price,
+            timestamp: tick.timestamp,
+            volume: volDelta,
+            volumeMode: 'tick_delta',
+          });
+        } else {
+          emit({
+            type: 'tick',
+            market: 'crypto',
+            symbol: sym,
+            price: tick.price,
+            timestamp: tick.timestamp,
+            volume: tick.volume,
+            volumeMode: 'bar_replace',
+            barOpen: tick.barOpen,
+            barHigh: tick.barHigh,
+            barLow: tick.barLow,
+            barTimestamp: tick.barTimestamp,
+          });
+        }
       }
     });
 

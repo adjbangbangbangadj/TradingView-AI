@@ -105,6 +105,7 @@ describe('Upstream wire parsers (Binance / OKX / Eastmoney)', () => {
   it('parses Eastmoney push2 SSE payload scaling f43/100 and f170/100', () => {
     expect(parseEastmoneyPushData({ data: { f43: 151250, f47: 23456, f59: 2, f170: 125 } })).toEqual({
       price: 1512.5,
+      decimals: 2,
       dayVolume: 23456,
       priceChangePercent: 1.25,
     });

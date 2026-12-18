@@ -1,13 +1,23 @@
 import { binanceAdapter } from './binanceAdapter';
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
+import { resampleFixedMinutes } from '../aggregate';
 import { normalizeSymbolForMarket, toOkxInstId } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
-import type { Candle, Timeframe } from '../../types';
+import { TIMEFRAMES, type Candle, type Timeframe } from '../../types';
 
 function okxRestBar(tf: Timeframe): string {
   switch (tf) {
+    case '1m':
+    case '2m':
+      return '1m';
+    case '3m':
+      return '3m';
+    case '5m':
+      return '5m';
     case '15m':
       return '15m';
+    case '30m':
+      return '30m';
     case '1h':
       return '1H';
     case '4h':
@@ -27,7 +37,7 @@ export const okxAdapter: MarketAdapter = {
   capabilities: {
     providerId: 'okx',
     market: 'crypto',
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     realtimeMode: 'ws',
   },
 
@@ -37,10 +47,11 @@ export const okxAdapter: MarketAdapter = {
       throw new MarketProviderError('INVALID_SYMBOL', `无效加密货币交易对：${params.symbol}`, 'okx', 400);
     }
     const instId = toOkxInstId(clean);
+    const upstreamLimit = params.timeframe === '2m' ? Math.min(300, params.limit * 2 + 4) : Math.min(300, params.limit);
     const qs = new URLSearchParams({
       instId,
       bar: okxRestBar(params.timeframe),
-      limit: String(Math.min(300, params.limit)),
+      limit: String(upstreamLimit),
     });
     if (params.endTime) qs.set('after', String(params.endTime));
 
@@ -69,7 +80,9 @@ export const okxAdapter: MarketAdapter = {
         if (Object.values(c).every(Number.isFinite)) candles.push(c);
       }
       candles.sort((a, b) => a.timestamp - b.timestamp);
-      if (candles.length > 0) return candles;
+      const finalCandles =
+        params.timeframe === '2m' ? resampleFixedMinutes(candles, 2, 'utc').slice(-params.limit) : candles;
+      if (finalCandles.length > 0) return finalCandles;
     } catch {
       // Seamless fallback to Binance REST if OKX REST is unreachable
       return binanceAdapter.fetchKlines(params);

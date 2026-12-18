@@ -4,11 +4,11 @@ import {
   type MarketAdapter,
   type TickerSnapshot,
 } from '../adapter';
-import { aggregateTradingDayCandles } from '../aggregate';
+import { aggregateTradingDayCandles, resampleFixedMinutes } from '../aggregate';
 import { normalizeSymbolForMarket } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
 import { getLocalClock, getMarketSession } from '../stream/sessions';
-import type { Candle, Timeframe } from '../../types';
+import { TIMEFRAMES, type Candle, type Timeframe } from '../../types';
 
 const US_TZ = 'America/New_York';
 
@@ -106,8 +106,18 @@ interface SinaUsKlineRow {
 
 function yahooIntervalAndRange(tf: Timeframe): { interval: string; range: string } {
   switch (tf) {
+    case '1m':
+      return { interval: '1m', range: '5d' };
+    case '2m':
+      return { interval: '2m', range: '5d' };
+    case '3m':
+      return { interval: '1m', range: '5d' };
+    case '5m':
+      return { interval: '5m', range: '1mo' };
     case '15m':
       return { interval: '15m', range: '1mo' };
+    case '30m':
+      return { interval: '30m', range: '1mo' };
     case '1h':
       return { interval: '60m', range: '3mo' };
     case '4h':
@@ -372,6 +382,7 @@ async function fetchYahooRaw(
       timeoutMs: 3500,
       fallbackUrls: [`https://query2.finance.yahoo.com${path}`],
       signal,
+      useProxy: true,
     },
   );
   if (res.status === 403 || res.status === 429) {
@@ -401,7 +412,7 @@ export const yahooAdapter: MarketAdapter = {
   capabilities: {
     providerId: 'yahoo',
     market: 'us_stock',
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     realtimeMode: 'poll',
   },
 
@@ -434,7 +445,9 @@ export const yahooAdapter: MarketAdapter = {
         const raw = await fetchYahooRaw(clean, qs, signal);
         let { candles } = parseYahooChart(raw, clean);
 
-        if (timeframe === '4h') {
+        if (timeframe === '3m') {
+          candles = resampleFixedMinutes(candles, 3, 'ny_session');
+        } else if (timeframe === '4h') {
           candles = aggregateTradingDayCandles(candles, 4, US_TZ);
         }
         if (endTime) {

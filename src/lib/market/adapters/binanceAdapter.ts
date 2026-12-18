@@ -1,8 +1,9 @@
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
+import { resampleFixedMinutes } from '../aggregate';
 import { parseKlines } from '../binanceRest';
 import { normalizeSymbolForMarket } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
-import type { Candle } from '../../types';
+import { TIMEFRAMES, type Candle } from '../../types';
 
 const DEFAULT_BINANCE_MIRRORS = [
   'https://data-api.binance.vision',
@@ -22,7 +23,7 @@ export const binanceAdapter: MarketAdapter = {
   capabilities: {
     providerId: 'binance',
     market: 'crypto',
-    supportedTimeframes: ['15m', '1h', '4h', '1d'],
+    supportedTimeframes: TIMEFRAMES,
     realtimeMode: 'ws',
   },
 
@@ -31,7 +32,9 @@ export const binanceAdapter: MarketAdapter = {
     if (!clean) {
       throw new MarketProviderError('INVALID_SYMBOL', `无效加密货币交易对：${symbol}`, 'binance', 400);
     }
-    const qs = new URLSearchParams({ symbol: clean, interval: timeframe, limit: String(Math.min(1000, limit)) });
+    const upstreamInterval = timeframe === '2m' ? '1m' : timeframe;
+    const upstreamLimit = timeframe === '2m' ? Math.min(1000, limit * 2 + 4) : Math.min(1000, limit);
+    const qs = new URLSearchParams({ symbol: clean, interval: upstreamInterval, limit: String(upstreamLimit) });
     if (endTime) qs.set('endTime', String(endTime));
 
     const { primary, fallbacks } = getBinanceHosts();
@@ -51,7 +54,10 @@ export const binanceAdapter: MarketAdapter = {
     if (!res.ok) {
       throw new MarketProviderError('UPSTREAM_ERROR', `Binance 上游异常 (HTTP ${res.status})`, 'binance', 502);
     }
-    const candles = parseKlines(await res.json());
+    let candles = parseKlines(await res.json());
+    if (timeframe === '2m') {
+      candles = resampleFixedMinutes(candles, 2, 'utc').slice(-limit);
+    }
     if (candles.length === 0) {
       throw new MarketProviderError('EMPTY_DATA', `未获取到 ${clean} 的 K 线数据`, 'binance', 404);
     }

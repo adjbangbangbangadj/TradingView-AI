@@ -4,6 +4,7 @@ export type MarketType = (typeof MARKETS)[number];
 export const PROVIDERS = [
   'binance',
   'okx',
+  'eastmoney_us',
   'yahoo',
   'finnhub',
   'alpaca',
@@ -20,11 +21,16 @@ export type RealtimeMode = 'ws' | 'poll' | 'eod';
 export const SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'] as const;
 export type SymbolId = string;
 
-export const TIMEFRAMES = ['15m', '1h', '4h', '1d'] as const;
+export const TIMEFRAMES = ['1m', '2m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
 export const TIMEFRAME_MS: Record<Timeframe, number> = {
+  '1m': 60_000,
+  '2m': 2 * 60_000,
+  '3m': 3 * 60_000,
+  '5m': 5 * 60_000,
   '15m': 15 * 60_000,
+  '30m': 30 * 60_000,
   '1h': 60 * 60_000,
   '4h': 4 * 60 * 60_000,
   '1d': 24 * 60 * 60_000,

@@ -1,7 +1,8 @@
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
+import { resampleFixedMinutes } from '../aggregate';
 import { mapAShareSecid } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
-import type { Candle, Timeframe } from '../../types';
+import { TIMEFRAMES, type Candle, type Timeframe } from '../../types';
 
 const EM_HEADERS = {
   'User-Agent':
@@ -148,8 +149,16 @@ async function fetchTencentKlines(
 
 function kltForTimeframe(tf: Timeframe): string {
   switch (tf) {
+    case '1m':
+    case '2m':
+    case '3m':
+      return '1';
+    case '5m':
+      return '5';
     case '15m':
       return '15';
+    case '30m':
+      return '30';
     case '1h':
       return '60';
     case '1d':
@@ -157,7 +166,7 @@ function kltForTimeframe(tf: Timeframe): string {
     case '4h':
       throw new MarketProviderError(
         'UNSUPPORTED_TIMEFRAME',
-        'A 股每个交易日仅 4 小时，不支持 4h 周期，请使用 15m、1h 或 1d。',
+        'A 股每个交易日仅 4 小时，不支持 4h 周期，请使用 1m–1h 或 1d。',
         'eastmoney',
         400,
       );
@@ -223,7 +232,7 @@ export const eastmoneyAdapter: MarketAdapter = {
   capabilities: {
     providerId: 'eastmoney',
     market: 'cn_a_share',
-    supportedTimeframes: ['15m', '1h', '1d'],
+    supportedTimeframes: TIMEFRAMES.filter((tf) => tf !== '4h'),
     realtimeMode: 'poll',
   },
 
@@ -239,14 +248,26 @@ export const eastmoneyAdapter: MarketAdapter = {
     }
 
     const endDate = endTime ? formatChinaEndDate(endTime) : '20500101';
+    const upstreamLimit =
+      timeframe === '2m'
+        ? Math.min(1000, limit * 2 + 10)
+        : timeframe === '3m'
+          ? Math.min(1000, limit * 3 + 10)
+          : limit;
     let candles: Candle[] = [];
     try {
-      const json = await fetchEastmoneyRaw(secid, klt, limit, endDate, signal);
+      const json = await fetchEastmoneyRaw(secid, klt, upstreamLimit, endDate, signal);
       candles = parseEastmoneyKlines(json.data?.klines ?? []);
+      if (timeframe === '2m' || timeframe === '3m') {
+        // Convert Eastmoney 1m close timestamps to 1m open before resampling back to CN bar-close timestamps
+        const open1m = candles.map((c) => ({ ...c, timestamp: c.timestamp - 60_000 }));
+        candles = resampleFixedMinutes(open1m, timeframe === '2m' ? 2 : 3, 'cn_session');
+      }
     } catch (emErr) {
       if (signal?.aborted) throw emErr;
       // Seamless fallback to Tencent Finance when Eastmoney drops TCP sockets (UND_ERR_SOCKET / ECONNRESET)
-      const fallback = await fetchTencentKlines(qqSymbol, timeframe, limit, signal);
+      const fallbackTf: Timeframe = timeframe === '1d' || timeframe === '1h' ? timeframe : '15m';
+      const fallback = await fetchTencentKlines(qqSymbol, fallbackTf, limit, signal);
       candles = fallback.candles;
     }
 

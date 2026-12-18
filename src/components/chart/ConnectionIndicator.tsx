@@ -19,6 +19,8 @@ const PROVIDER_SHORT: Record<string, string> = {
   alpaca: 'Alpaca',
   eastmoney_sse: '东财SSE',
   eastmoney: '东财',
+  eastmoney_us_sse: '东财美股SSE',
+  eastmoney_us: '东财美股',
   eastmoney_commodity: '东财贵金属',
   sina_commodity: '新浪贵金属',
   eastmoney_futures: '东财股指',

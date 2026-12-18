@@ -26,6 +26,8 @@ export async function GET(req: Request) {
   const adapter = resolveAdapter(marketParam, provider);
   const apiKey = req.headers.get('x-provider-key')?.trim() || undefined;
   const apiSecret = req.headers.get('x-provider-secret')?.trim() || undefined;
+  const rawFeed = req.headers.get('x-provider-feed')?.trim().toLowerCase();
+  const feed: 'iex' | 'sip' | undefined = rawFeed === 'sip' ? 'sip' : rawFeed === 'iex' ? 'iex' : undefined;
   const customBaseUrl = req.headers.get('x-provider-url')?.trim() || undefined;
 
   try {
@@ -36,6 +38,7 @@ export async function GET(req: Request) {
       endTime,
       apiKey,
       apiSecret,
+      feed,
       customBaseUrl,
       signal: req.signal,
     });

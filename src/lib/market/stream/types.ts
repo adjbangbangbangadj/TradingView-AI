@@ -40,6 +40,10 @@ export interface StreamRequestParams {
   timeframe: Timeframe;
   apiKey?: string;
   apiSecret?: string;
+  /** Optional Finnhub real-time WS key when historical provider is eastmoney_us/polygon/yahoo. */
+  realtimeApiKey?: string;
+  /** Optional Alpaca feed ('iex' | 'sip'). Defaults to 'iex'. */
+  feed?: 'iex' | 'sip';
   customBaseUrl?: string;
   customStreamUrl?: string;
   /** Optional test/override upstream URL (used only for local verification/custom relay). */

@@ -39,14 +39,26 @@ function toKLineData(c: Candle): KLineData {
 }
 
 const PERIOD_MAP: Record<Timeframe, Period> = {
+  '1m': { type: 'minute', span: 1 },
+  '2m': { type: 'minute', span: 2 },
+  '3m': { type: 'minute', span: 3 },
+  '5m': { type: 'minute', span: 5 },
   '15m': { type: 'minute', span: 15 },
+  '30m': { type: 'minute', span: 30 },
   '1h': { type: 'hour', span: 1 },
   '4h': { type: 'hour', span: 4 },
   '1d': { type: 'day', span: 1 },
 };
 
 function periodToTimeframe(p: Period): Timeframe {
-  if (p.type === 'minute' && p.span === 15) return '15m';
+  if (p.type === 'minute') {
+    if (p.span === 1) return '1m';
+    if (p.span === 2) return '2m';
+    if (p.span === 3) return '3m';
+    if (p.span === 5) return '5m';
+    if (p.span === 30) return '30m';
+    return '15m';
+  }
   if (p.type === 'hour' && p.span === 1) return '1h';
   if (p.type === 'hour' && p.span === 4) return '4h';
   return '1d';
@@ -265,6 +277,7 @@ export function KLineChartView() {
                 limit: 500,
                 apiKey: src.apiKey,
                 apiSecret: src.apiSecret,
+                feed: src.feed,
                 customBaseUrl: src.customBaseUrl,
                 signal,
               }),
@@ -274,6 +287,7 @@ export function KLineChartView() {
                 symbol: sym,
                 apiKey: src.apiKey,
                 apiSecret: src.apiSecret,
+                feed: src.feed,
                 customBaseUrl: src.customBaseUrl,
                 signal,
               }),
@@ -393,6 +407,8 @@ export function KLineChartView() {
             timeframe: tf,
             apiKey: src.apiKey,
             apiSecret: src.apiSecret,
+            realtimeApiKey: src.realtimeApiKey,
+            feed: src.feed,
             customBaseUrl: src.customBaseUrl,
             customStreamUrl: src.customStreamUrl,
           },

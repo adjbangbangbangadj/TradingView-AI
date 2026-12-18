@@ -80,24 +80,48 @@ export function alignCandleTimestamp(
       return chinaLocalToUtcMs(c.year, c.month, c.day, 15, 0);
     }
 
-    // 15m Eastmoney bar close times: 09:45..11:30 (morning), 13:15..15:00 (afternoon)
+    // Intraday minute buckets for Eastmoney A-Share (bar CLOSE time in Asia/Shanghai):
+    // 1m/2m/3m/5m/15m/30m all align cleanly to 09:30..11:30 (AM) and 13:00..15:00 (PM)
+    const bucketMins =
+      timeframe === '1m'
+        ? 1
+        : timeframe === '2m'
+          ? 2
+          : timeframe === '3m'
+            ? 3
+            : timeframe === '5m'
+              ? 5
+              : timeframe === '30m'
+                ? 30
+                : 15;
+
     if (mins < 12 * 60) {
       const clamped = Math.max(9 * 60 + 31, Math.min(11 * 60 + 30, mins));
-      // 09:30..09:45 -> 09:45 ; 09:46..10:00 -> 10:00 ; ... ; 11:16..11:30 -> 11:30
-      const bucketEnd = Math.ceil(clamped / 15) * 15;
-      const finalEnd = Math.max(9 * 60 + 45, Math.min(11 * 60 + 30, bucketEnd));
+      const offset = clamped - (9 * 60 + 30);
+      const bucketEnd = 9 * 60 + 30 + Math.ceil(offset / bucketMins) * bucketMins;
+      const finalEnd = Math.max(9 * 60 + 30 + bucketMins, Math.min(11 * 60 + 30, bucketEnd));
       return chinaLocalToUtcMs(c.year, c.month, c.day, Math.floor(finalEnd / 60), finalEnd % 60);
     }
 
     const clampedPm = Math.max(13 * 60 + 1, Math.min(15 * 60, mins));
-    const bucketEndPm = Math.ceil(clampedPm / 15) * 15;
-    const finalEndPm = Math.max(13 * 60 + 15, Math.min(15 * 60, bucketEndPm));
+    const offsetPm = clampedPm - 13 * 60;
+    const bucketEndPm = 13 * 60 + Math.ceil(offsetPm / bucketMins) * bucketMins;
+    const finalEndPm = Math.max(13 * 60 + bucketMins, Math.min(15 * 60, bucketEndPm));
     return chinaLocalToUtcMs(c.year, c.month, c.day, Math.floor(finalEndPm / 60), finalEndPm % 60);
   }
 
-  // us_stock (America/New_York open-time convention matching Yahoo Finance & aggregateTradingDayCandles)
-  if (timeframe === '15m') {
-    return Math.floor(timestampMs / TIMEFRAME_MS['15m']) * TIMEFRAME_MS['15m'];
+  // us_stock (America/New_York open-time convention matching eastmoney_us, alpaca, and yahoo)
+  if (
+    timeframe === '1m' ||
+    timeframe === '2m' ||
+    timeframe === '3m' ||
+    timeframe === '5m' ||
+    timeframe === '15m' ||
+    timeframe === '30m'
+  ) {
+    // 09:30 NY is divisible by 1, 2, 3, 5, 15, and 30 minutes, so UTC floor aligns exactly with NY session bars
+    const span = TIMEFRAME_MS[timeframe];
+    return Math.floor(timestampMs / span) * span;
   }
 
   const ny = getLocalClock(timestampMs, US_TZ);

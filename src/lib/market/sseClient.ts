@@ -52,13 +52,15 @@ export class MarketSseClient {
     const ac = new AbortController();
     this.abortCtrl = ac;
 
-    const { apiKey, apiSecret, ...bodyPayload } = this.opts.params;
+    const { apiKey, apiSecret, realtimeApiKey, ...bodyPayload } = this.opts.params;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     };
     if (apiKey?.trim()) headers['x-provider-key'] = apiKey.trim();
     if (apiSecret?.trim()) headers['x-provider-secret'] = apiSecret.trim();
+    if (realtimeApiKey?.trim()) headers['x-realtime-key'] = realtimeApiKey.trim();
+    if (bodyPayload.feed) headers['x-provider-feed'] = bodyPayload.feed;
 
     try {
       const res = await fetch('/api/market/stream', {
