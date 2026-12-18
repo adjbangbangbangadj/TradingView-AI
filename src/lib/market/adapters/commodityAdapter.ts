@@ -132,6 +132,91 @@ export function aggregateUtc4hCandles(candles1h: readonly Candle[]): Candle[] {
   return out;
 }
 
+/**
+ * Parse Sina Forex intraday JSONP (`NewForexService.getMinKline?symbol=fx_sxauusd&scale=5&datalen=...`).
+ * Note: For `scale >= 5`, Sina divides `fx_sxauusd` by 10,000 (e.g. `0.3676 -> 3676.00`)
+ * and `fx_sxagusd` by 100 (e.g. `0.4276 -> 42.76`), whereas `scale=1` is unscaled.
+ */
+export function parseSinaForexIntradayKlines(
+  rawText: string,
+  symbol: string,
+  scale: 1 | 5 | 15 | 30 | 60,
+): Candle[] {
+  const start = rawText.indexOf('[');
+  const end = rawText.lastIndexOf(']');
+  if (start === -1 || end === -1 || end <= start) return [];
+  let rows: Array<{ d?: string; o?: string; h?: string; l?: string; c?: string }>;
+  try {
+    rows = JSON.parse(rawText.slice(start, end + 1)) as typeof rows;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+
+  const firstClose = Number(rows[0]?.c);
+  let mult = 1;
+  if (scale >= 5 && Number.isFinite(firstClose) && firstClose > 0) {
+    if (symbol === 'XAUUSD' && firstClose < 10) mult = 10_000;
+    else if (symbol === 'XAGUSD' && firstClose < 5) mult = 100;
+  }
+
+  const out: Candle[] = [];
+  for (const r of rows) {
+    if (!r.d) continue;
+    const timestamp = parseChinaDateToUtcMs(r.d);
+    const open = Number((Number(r.o) * mult).toFixed(4));
+    const high = Number((Number(r.h) * mult).toFixed(4));
+    const low = Number((Number(r.l) * mult).toFixed(4));
+    const close = Number((Number(r.c) * mult).toFixed(4));
+    if ([timestamp, open, high, low, close].every(Number.isFinite) && close > 0) {
+      out.push({ timestamp, open, high, low, close, volume: 0 });
+    }
+  }
+  return out;
+}
+
+async function fetchSinaForexIntradayFallback(
+  symbol: string,
+  timeframe: Timeframe,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<Candle[]> {
+  const fxSym = symbol === 'XAUUSD' ? 'fx_sxauusd' : symbol === 'XAGUSD' ? 'fx_sxagusd' : null;
+  if (!fxSym) return [];
+
+  const scale: 1 | 5 | 15 | 30 | 60 =
+    timeframe === '1m' || timeframe === '2m' || timeframe === '3m'
+      ? 1
+      : timeframe === '5m'
+        ? 5
+        : timeframe === '15m'
+          ? 15
+          : timeframe === '30m'
+            ? 30
+            : 60;
+  const mult = timeframe === '4h' ? 4 : timeframe === '3m' ? 3 : timeframe === '2m' ? 2 : 1;
+  const datalen = Math.min(1023, limit * mult + 12);
+  const url =
+    `https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var%20_DATA=/NewForexService.getMinKline` +
+    `?symbol=${encodeURIComponent(fxSym)}&scale=${scale}&datalen=${datalen}`;
+
+  const res = await fetchWithRetry(url, { headers: SINA_HEADERS }, { attempts: 2, timeoutMs: 6000, signal });
+  if (!res.ok) return [];
+  const raw = parseSinaForexIntradayKlines(await res.text(), symbol, scale);
+  if (raw.length === 0) return [];
+
+  // Align timestamps to canonical UTC open boundaries
+  const spanMs = scale * 60_000;
+  const aligned = raw.map((c) => ({ ...c, timestamp: Math.floor(c.timestamp / spanMs) * spanMs }));
+  if (timeframe === '2m' || timeframe === '3m') {
+    return resampleFixedMinutes(aligned, timeframe === '2m' ? 2 : 3, 'utc');
+  }
+  if (timeframe === '4h') {
+    return aggregateUtc4hCandles(aligned);
+  }
+  return aligned;
+}
+
 async function fetchSinaDailyFallback(
   sinaDailySymbol: string,
   limit: number,
@@ -266,9 +351,12 @@ export const commodityAdapter: MarketAdapter = {
       primaryErr = err;
     }
 
-    if (candles.length === 0 && timeframe === '1d') {
+    if (candles.length === 0) {
       try {
-        candles = await fetchSinaDailyFallback(spec.sinaDailySymbol, limit, signal);
+        candles =
+          timeframe === '1d'
+            ? await fetchSinaDailyFallback(spec.sinaDailySymbol, limit, signal)
+            : await fetchSinaForexIntradayFallback(spec.symbol, timeframe, limit, signal);
       } catch {
         // surface primaryErr below
       }

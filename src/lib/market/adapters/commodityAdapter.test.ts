@@ -3,6 +3,7 @@ import {
   aggregateUtc4hCandles,
   normalizeCommodityIntradayCandles,
   parseSinaCommodityQuote,
+  parseSinaForexIntradayKlines,
 } from './commodityAdapter';
 import { mapCommodityInstrument, normalizeSymbolForMarket } from '../catalog';
 import { alignCandleTimestamp } from '../liveAggregator';
@@ -80,5 +81,20 @@ describe('commodity market catalog & adapter helpers', () => {
     expect(getMarketSession('commodity', Date.parse('2026-12-20T22:30:00Z'))).toBe('closed');
     // 2026-12-20 18:30 EST (Sun after open) -> open
     expect(getMarketSession('commodity', Date.parse('2026-12-20T23:30:00Z'))).toBe('open');
+  });
+
+  it('parses Sina Forex intraday fallback klines and restores scale>=5 precision for XAUUSD and XAGUSD', () => {
+    const xau5m =
+      'var _x=([{"d":"2026-12-18 14:50:00","o":"0.367600","l":"0.367392","h":"0.367730","c":"0.367532"}]);';
+    const barsXau = parseSinaForexIntradayKlines(xau5m, 'XAUUSD', 5);
+    expect(barsXau).toHaveLength(1);
+    expect(barsXau[0]!.open).toBeCloseTo(3676.0, 2);
+    expect(barsXau[0]!.close).toBeCloseTo(3675.32, 2);
+
+    const xag5m =
+      'var _x=([{"d":"2026-12-18 15:00:00","o":"0.428178","l":"0.427539","h":"0.428455","c":"0.427539"}]);';
+    const barsXag = parseSinaForexIntradayKlines(xag5m, 'XAGUSD', 5);
+    expect(barsXag).toHaveLength(1);
+    expect(barsXag[0]!.open).toBeCloseTo(42.8178, 3);
   });
 });
