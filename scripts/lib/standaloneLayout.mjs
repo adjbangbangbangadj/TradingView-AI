@@ -28,16 +28,86 @@ export function findBundledUndiciPaths(standaloneDir) {
   return found;
 }
 
+const MAX_STANDALONE_BYTES = 350 * 1024 * 1024; // 350 MB hard ceiling (well under 32-bit NSIS 2 GB datablock limit)
+
+function formatMb(bytes) {
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * Audit a directory's total size, top subdirectories (up to depth 2), and top individual files.
+ */
+export function auditDirectorySize(rootDir, topN = 10) {
+  let totalBytes = 0;
+  let fileCount = 0;
+  const bucketBytes = new Map();
+  const files = [];
+
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const stat = fs.lstatSync(full);
+      if (stat.isDirectory()) {
+        walk(full);
+      } else if (stat.isFile()) {
+        const size = stat.size;
+        totalBytes += size;
+        fileCount += 1;
+        const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+        files.push({ path: rel, bytes: size });
+
+        const segs = rel.split('/');
+        // Group at depth 2 for node_modules/.next (e.g. node_modules/next, .next/static), else depth 1
+        const bucket =
+          segs.length >= 2 && (segs[0] === 'node_modules' || segs[0] === '.next')
+            ? `${segs[0]}/${segs[1]}`
+            : segs[0];
+        bucketBytes.set(bucket, (bucketBytes.get(bucket) ?? 0) + size);
+      }
+    }
+  };
+
+  walk(rootDir);
+
+  const topEntries = [...bucketBytes.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, topN)
+    .map(([p, bytes]) => ({ path: p, bytes, size: formatMb(bytes) }));
+
+  const topFiles = files
+    .sort((a, b) => b.bytes - a.bytes)
+    .slice(0, topN)
+    .map((f) => ({ path: f.path, bytes: f.bytes, size: formatMb(f.bytes) }));
+
+  return {
+    rootDir,
+    totalBytes,
+    totalSize: formatMb(totalBytes),
+    fileCount,
+    topEntries,
+    topFiles,
+  };
+}
+
 /**
  * Copy a directory recursively, dereferencing symlinks/junctions so the resulting
  * standalone bundle is 100% self-contained and portable across Windows machines.
+ * Explicitly blocks copying `src-tauri` or `.next/cache` into the destination.
  */
-function copyDirDereference(srcDir, destDir) {
+function copyDirDereference(srcDir, destDir, rootSrcDir = srcDir) {
   fs.mkdirSync(path.dirname(destDir), { recursive: true });
   fs.cpSync(srcDir, destDir, {
     recursive: true,
     force: true,
     dereference: true,
+    filter: (src) => {
+      const rel = path.relative(rootSrcDir, src).replace(/\\/g, '/');
+      if (!rel) return true;
+      if (rel === 'src-tauri' || rel.startsWith('src-tauri/')) return false;
+      if (rel === '.next/cache' || rel.startsWith('.next/cache/')) return false;
+      if (rel === '.next/server/route-cache' || rel.startsWith('.next/server/route-cache/')) return false;
+      return true;
+    },
   });
 }
 
@@ -99,9 +169,19 @@ export function prepareStandaloneBundle({ projectRoot, verifyOnly = false }) {
     if (!fs.existsSync(srcStaticDir)) {
       throw new Error(`Missing .next/static directory at ${srcStaticDir}`);
     }
+    // Remove any stale/forbidden directories before mirroring fresh build outputs
+    for (const forbidden of [
+      path.join(standaloneDir, 'src-tauri'),
+      path.join(standaloneDir, '.next', 'cache'),
+      path.join(standaloneDir, '.next', 'server', 'route-cache'),
+    ]) {
+      fs.rmSync(forbidden, { recursive: true, force: true });
+    }
+    fs.rmSync(destStaticDir, { recursive: true, force: true });
     copyDirDereference(srcStaticDir, destStaticDir);
 
     if (fs.existsSync(srcPublicDir)) {
+      fs.rmSync(destPublicDir, { recursive: true, force: true });
       copyDirDereference(srcPublicDir, destPublicDir);
     }
 
@@ -168,7 +248,25 @@ export function prepareStandaloneBundle({ projectRoot, verifyOnly = false }) {
     if (findBundledUndiciPaths(tauriStageDir).length === 0) {
       throw new Error(`Tauri staged bundle missing "undici" at ${tauriStageDir}`);
     }
+    if (fs.existsSync(path.join(tauriStageDir, 'src-tauri'))) {
+      throw new Error(`Forbidden nested src-tauri/ directory found inside ${tauriStageDir}`);
+    }
+    if (fs.existsSync(path.join(tauriStageDir, '.next', 'cache'))) {
+      throw new Error(`Forbidden .next/cache/ directory found inside ${tauriStageDir}`);
+    }
     assertNoSymlinks(tauriStageDir);
+  }
+
+  // Size audit & 350 MB hard ceiling guard (prevents 32-bit makensis 2 GB datablock overflow)
+  const auditTarget = tauriStageDir ?? standaloneDir;
+  const sizeAudit = auditDirectorySize(auditTarget, 10);
+  if (sizeAudit.totalBytes > MAX_STANDALONE_BYTES) {
+    const offenders = sizeAudit.topEntries
+      .map((e, i) => `  ${i + 1}. ${e.path}: ${e.size}`)
+      .join('\n');
+    throw new Error(
+      `Standalone bundle exceeds 350 MB safety limit (${sizeAudit.totalSize} across ${sizeAudit.fileCount} files in ${auditTarget}).\nTop 10 largest entries:\n${offenders}`,
+    );
   }
 
   const hasPublic = fs.existsSync(destPublicDir);
@@ -183,6 +281,7 @@ export function prepareStandaloneBundle({ projectRoot, verifyOnly = false }) {
     undiciPaths,
     hasPublic,
     hasDesktopEntry,
+    sizeAudit,
   };
 }
 

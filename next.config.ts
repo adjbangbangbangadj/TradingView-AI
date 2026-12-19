@@ -16,6 +16,21 @@ const nextConfig: NextConfig = {
     '/api/market/*': ['./scripts/mt5_quotes.py'],
     '/api/market/stream': ['./node_modules/undici/**/*'],
   },
+  outputFileTracingExcludes: {
+    '*': [
+      'src-tauri/**',
+      '.git/**',
+      '.github/**',
+      'scripts/**',
+      'docs/**',
+      '.next/cache/**',
+      '**/*.pdb',
+      '**/*.exe',
+      '**/node_modules/@tauri-apps/**',
+      '**/node_modules/vitest/**',
+      '**/node_modules/typescript/**',
+    ],
+  },
   experimental: {
     turbopackPluginRuntimeStrategy: 'forceWorkerThreads',
     agentUpgrade: false,
