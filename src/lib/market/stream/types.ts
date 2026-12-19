@@ -31,9 +31,18 @@ export interface HeartbeatStreamEvent {
   ts: number;
 }
 
-export type MarketStreamEvent = StatusStreamEvent | TickStreamEvent | HeartbeatStreamEvent;
+// Indicative BBO midpoints are for display only. They are not chart ticks.
+export interface SpotReferenceEvent {
+  type: 'spot_reference';
+  symbol: string;
+  price: number;
+  timestamp: number;
+}
+
+export type MarketStreamEvent = StatusStreamEvent | TickStreamEvent | HeartbeatStreamEvent | SpotReferenceEvent;
 
 export interface StreamRequestParams {
+  lastBarTime?: number;
   market: MarketType;
   provider: ProviderId;
   symbol: string;

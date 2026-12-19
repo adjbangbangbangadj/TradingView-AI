@@ -13,10 +13,11 @@ interface MarketState {
   streamProvider: string | null;
   streamMessage: string | null;
   lastPrice: number | null;
+  spotMid: number | null;
   priceChange24hPct: number | null;
   liveCandle: Candle | null;
   errorMessage: string | null;
-  setMarket: (market: MarketType) => void;
+  setMarket: (market: MarketType, symbol?: SymbolId) => void;
   setSymbol: (symbol: SymbolId, displayName?: string) => void;
   setDisplayName: (name: string | undefined) => void;
   setTimeframe: (timeframe: Timeframe) => void;
@@ -36,24 +37,27 @@ export const useMarketStore = create<MarketState>((set) => ({
   streamProvider: null,
   streamMessage: null,
   lastPrice: null,
+  spotMid: null,
   priceChange24hPct: null,
   liveCandle: null,
   errorMessage: null,
 
-  setMarket: (market) =>
+  // Select both in one store update so no stream starts for an intermediate default symbol.
+  setMarket: (market, requested) =>
     set((s) => {
-      if (s.market === market) return s;
-      const meta = MARKET_META[market];
+      if (s.market === market && (!requested || requested === s.symbol)) return s;
+      const symbol = requested ?? MARKET_META[market].defaultSymbol;
       const nextTf: Timeframe = isTimeframeSupported(market, s.timeframe) ? s.timeframe : '1d';
       return {
         market,
-        symbol: meta.defaultSymbol,
-        displayName: getDisplayNameForSymbol(market, meta.defaultSymbol),
+        symbol,
+        displayName: getDisplayNameForSymbol(market, symbol),
         timeframe: nextTf,
         connStatus: 'connecting',
         streamProvider: null,
         streamMessage: null,
         lastPrice: null,
+        spotMid: null,
         priceChange24hPct: null,
         liveCandle: null,
         errorMessage: null,
@@ -61,10 +65,13 @@ export const useMarketStore = create<MarketState>((set) => ({
     }),
 
   setSymbol: (symbol, displayName) =>
-    set((s) => ({
+    set((s) => s.symbol === symbol ? s : ({
+      connStatus: 'connecting',
+      streamProvider: null,
       symbol,
       displayName: displayName ?? getDisplayNameForSymbol(s.market, symbol),
       lastPrice: null,
+      spotMid: null,
       priceChange24hPct: null,
       liveCandle: null,
       streamMessage: null,
@@ -75,7 +82,7 @@ export const useMarketStore = create<MarketState>((set) => ({
 
   setTimeframe: (timeframe) =>
     set((s) => {
-      if (!isTimeframeSupported(s.market, timeframe)) return s;
+      if (timeframe === s.timeframe || !isTimeframeSupported(s.market, timeframe)) return s;
       return { timeframe, liveCandle: null, errorMessage: null };
     }),
 

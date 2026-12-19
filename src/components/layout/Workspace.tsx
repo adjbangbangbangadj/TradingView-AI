@@ -22,14 +22,15 @@ const KLineChartView = dynamic(
 );
 
 export function Workspace() {
+  const [searchNonce, setSearchNonce] = useState(0);
   const [mtfTriggerNonce, setMtfTriggerNonce] = useState(0);
 
   return (
     <ChartControllerProvider>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0d1117] text-slate-100">
-        <ChartToolbar />
+        <ChartToolbar onSearch={() => setSearchNonce(n => n + 1)} />
         <main className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <section className="flex min-h-[380px] flex-1 flex-col md:w-3/4 md:flex-none">
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
             <MtfResonanceStrip onDiagnose={() => setMtfTriggerNonce((n) => n + 1)} />
             <div className="flex min-h-0 flex-1">
               <DrawingToolbar />
@@ -39,8 +40,8 @@ export function Workspace() {
             </div>
             <BacktestReportPanel />
           </section>
-          <section className="min-h-[320px] w-full md:h-full md:w-1/4 md:min-w-[300px]">
-            <CopilotSidebar mtfTriggerNonce={mtfTriggerNonce} />
+          <section className="h-[43%] min-h-0 w-full shrink-0 md:h-full md:w-[clamp(310px,25vw,396px)]">
+            <CopilotSidebar searchNonce={searchNonce} mtfTriggerNonce={mtfTriggerNonce} />
           </section>
         </main>
       </div>

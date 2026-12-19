@@ -4,7 +4,11 @@ out/
 *.tsbuildinfo
 next-env.d.ts
 .env*.local
+.env
+.idea/
+__pycache__/
 coverage/
+.venv-mt5*/
 
 # Tauri v2 build artifacts, staged standalone resources & on-demand Node LTS sidecar binaries (never commit node.exe!)
 src-tauri/target/

@@ -84,6 +84,27 @@ export const MARKET_META: Record<MarketType, MarketMeta> = {
       { symbol: 'WTI', label: 'WTI原油', displayName: 'NYMEX WTI 原油' },
     ],
   },
+  mt5: {
+    id: 'mt5',
+    label: 'MT5',
+    shortLabel: 'MT5',
+    defaultProvider: 'mt5',
+    providers: ['mt5'],
+    supportedTimeframes: TIMEFRAMES,
+    defaultSymbol: 'XAUUSD.c',
+    placeholder: '终端完整代码',
+    watchlist: [
+      { symbol: 'XAUUSD.c', label: '黄金', displayName: '黄金兑美元' },
+      { symbol: 'XAGUSD.c', label: '白银', displayName: '白银兑美元' },
+      { symbol: 'USOUSD.c', label: 'WTI 现货', displayName: 'WTI 原油现货' },
+      { symbol: 'UKOUSD.c', label: '布伦特现货', displayName: '布伦特原油现货' },
+      { symbol: 'CL-OIL.c', label: '原油 CFD', displayName: '原油期货差价合约' },
+      { symbol: 'BTCUSD.c', label: '比特币', displayName: '比特币兑美元' },
+      { symbol: 'EURUSD', label: '欧美', displayName: '欧元兑美元' },
+      { symbol: 'USDJPY', label: '美日', displayName: '美元兑日元' },
+      { symbol: 'GBPUSD', label: '镑美', displayName: '英镑兑美元' },
+    ],
+  },
   index_futures: {
     id: 'index_futures',
     label: '股指期货',
@@ -111,6 +132,7 @@ export const PROVIDER_META: Record<
   { id: ProviderId; name: string; market: MarketType; realtimeMode: RealtimeMode; requiresKey: boolean }
 > = {
   binance: { id: 'binance', name: 'Binance Public', market: 'crypto', realtimeMode: 'ws', requiresKey: false },
+  mt5: { id: 'mt5', name: '本机 MetaTrader 5', market: 'mt5', realtimeMode: 'poll', requiresKey: false },
   okx: { id: 'okx', name: 'OKX Public WS', market: 'crypto', realtimeMode: 'ws', requiresKey: false },
   eastmoney_us: { id: 'eastmoney_us', name: '东方财富美股 (默认 · 免 Key 国内直连)', market: 'us_stock', realtimeMode: 'poll', requiresKey: false },
   alpaca: { id: 'alpaca', name: 'Alpaca Markets (免费 Key · 实时 IEX WS)', market: 'us_stock', realtimeMode: 'ws', requiresKey: true },
@@ -131,6 +153,11 @@ export function isTimeframeSupported(market: MarketType, tf: Timeframe): boolean
  * Normalize user-typed symbol per market. Returns null if invalid.
  */
 export function normalizeSymbolForMarket(market: MarketType, raw: string): string | null {
+  if (market === 'mt5') {
+    const code = raw.trim();
+    if (!/^[A-Za-z0-9._-]{1,20}$/.test(code)) return null;
+    return MARKET_META.mt5.watchlist.find(w => w.symbol.toLowerCase() === code.toLowerCase())?.symbol ?? code;
+  }
   const s = raw.trim().toUpperCase();
   if (!s) return null;
 
@@ -241,6 +268,10 @@ const COMMODITY_SPECS: Record<string, CommodityInstrumentSpec> = {
   },
 };
 
+export function isSpotMetal(symbol: string): boolean {
+  return symbol === 'XAUUSD' || symbol === 'XAGUSD';
+}
+
 export function mapCommodityInstrument(raw: string): CommodityInstrumentSpec | null {
   const norm = normalizeSymbolForMarket('commodity', raw);
   if (!norm) return null;
@@ -332,9 +363,19 @@ export function getDisplayNameForSymbol(market: MarketType, symbol: string): str
 }
 
 export function getPrecisionForInstrument(market: MarketType, symbol: string): { price: number; volume: number } {
+  if (market === 'mt5') {
+    const price = /^(XAUUSD|BTCUSD)\.c$/.test(symbol) ? 2
+      : /^(XAGUSD|USOUSD|UKOUSD|CL-OIL)\.c$|JPY(\.c)?$/.test(symbol) ? 3 : 5;
+    return { price, volume: 0 };
+  }
   if (market === 'cn_a_share') return { price: 2, volume: 0 };
   if (market === 'us_stock') return { price: 2, volume: 0 };
-  if (market === 'commodity') return { price: 2, volume: 0 };
+  if (market === 'commodity') {
+    // Preserve small changes in the live mid-price, especially on silver.
+    if (symbol === 'XAGUSD') return { price: 4, volume: 0 };
+    if (symbol === 'XAUUSD' || symbol === 'SI') return { price: 3, volume: 0 };
+    return { price: 2, volume: 0 };
+  }
   if (market === 'index_futures') {
     if (symbol === 'YM' || symbol === 'HSI') return { price: 0, volume: 0 };
     if (symbol === 'IF' || symbol === 'IC' || symbol === 'IH' || symbol === 'IM') return { price: 1, volume: 0 };

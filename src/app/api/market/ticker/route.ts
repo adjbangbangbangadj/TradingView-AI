@@ -1,5 +1,6 @@
 import { redactSecret } from '@/lib/ai/providerConfig';
 import { MarketProviderError } from '@/lib/market/adapter';
+import { isLocalMt5Request } from '@/lib/market/adapters/mt5Adapter';
 import { resolveAdapter } from '@/lib/market/registry';
 import { isMarket, isProvider, isSymbol } from '@/lib/types';
 
@@ -19,6 +20,9 @@ export async function GET(req: Request) {
   }
 
   const provider = providerParam && isProvider(providerParam) ? providerParam : undefined;
+  if (marketParam === 'mt5' && !isLocalMt5Request(req)) {
+    return Response.json({ message: 'MT5 仅支持本机访问' }, { status: 403 });
+  }
   const adapter = resolveAdapter(marketParam, provider);
   const apiKey = req.headers.get('x-provider-key')?.trim() || undefined;
   const apiSecret = req.headers.get('x-provider-secret')?.trim() || undefined;

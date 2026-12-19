@@ -4,14 +4,16 @@ import { mapIndexFuturesInstrument } from '../catalog';
 import { getIndexFuturesSession } from './sessions';
 import type { UpstreamRelayContext, UpstreamRelayHandle } from './types';
 
-const POLL_INTERVAL_MS = 2_000;
+// Target start-to-start cadence without overlapping slow requests.
+const POLL_INTERVAL_MS = 250;
 const CLOSED_RECHECK_MS = 60_000;
 
 /**
  * Stock Index Futures live relay (US NQ/ES/YM, HK HSI, CN CFFEX IF/IC/IH/IM):
  * - Evaluates exact region-specific trading session (`us_23x5`, `cn_cffex`, `hk_futures`).
  * - Outside trading hours, emits `market_closed` and pauses polling.
- * - During trading hours, streams live quotes every 2s (Sina `hf_*` for US/HK, Eastmoney `klt=1` for CFFEX main continuous).
+ * - During trading hours, streams live quotes without overlapping requests
+ *   (Sina `hf_*` for US/HK, `CFF_RE_*` for CFFEX main continuous).
  */
 export function startIndexFuturesRelay(ctx: UpstreamRelayContext): UpstreamRelayHandle {
   const { params, signal, emit } = ctx;
@@ -64,6 +66,7 @@ export function startIndexFuturesRelay(ctx: UpstreamRelayContext): UpstreamRelay
   const tick = async () => {
     if (closed || signal.aborted) return;
 
+    const started = Date.now();
     const session = getIndexFuturesSession(spec.region);
     if (session === 'closed') {
       announcedLive = false;
@@ -108,7 +111,7 @@ export function startIndexFuturesRelay(ctx: UpstreamRelayContext): UpstreamRelay
             type: 'status',
             state: 'connected',
             provider: providerTag,
-            message: `${spec.displayName} 实时行情（2s 刷新）`,
+            message: `${spec.displayName} 实时行情（约 0.25s 刷新）`,
           });
         }
         emit({
@@ -132,7 +135,7 @@ export function startIndexFuturesRelay(ctx: UpstreamRelayContext): UpstreamRelay
       });
     }
 
-    scheduleNext(POLL_INTERVAL_MS);
+    scheduleNext(announcedLive ? Math.max(25, POLL_INTERVAL_MS - (Date.now() - started)) : 1000);
   };
 
   void tick();

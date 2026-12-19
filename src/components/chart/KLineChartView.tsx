@@ -1,5 +1,7 @@
 'use client';
 
+import { usePriceStudies } from './usePriceStudies';
+
 import { useEffect, useRef } from 'react';
 import {
   dispose,
@@ -49,6 +51,10 @@ const PERIOD_MAP: Record<Timeframe, Period> = {
   '4h': { type: 'hour', span: 4 },
   '1d': { type: 'day', span: 1 },
 };
+
+// Keep the React price readout responsive for sub-second feeds without making
+// every single trade tick re-render the surrounding UI.
+const STORE_SYNC_INTERVAL_MS = 16;
 
 function periodToTimeframe(p: Period): Timeframe {
   if (p.type === 'minute') {
@@ -127,6 +133,7 @@ const DARK_CHART_STYLES: DeepPartial<Styles> = {
 };
 
 export function KLineChartView() {
+  const attachStudies = usePriceStudies();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
   const sseClientRef = useRef<MarketSseClient | null>(null);
@@ -227,7 +234,18 @@ export function KLineChartView() {
       waiters.forEach((fn) => fn());
     };
 
+    let previousClose: number | undefined;
+    const changeFromClose = (price: number) =>
+      previousClose && previousClose > 0 ? ((price - previousClose) / previousClose) * 100 : undefined;
+
+    let referenceTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearReference = () => {
+      clearTimeout(referenceTimer);
+      if (useMarketStore.getState().spotMid !== null) useMarketStore.setState({ spotMid: null });
+    };
+
     const stopRealtime = () => {
+      clearReference();
       if (storeFlushTimerRef.current) {
         clearTimeout(storeFlushTimerRef.current);
         storeFlushTimerRef.current = null;
@@ -263,48 +281,48 @@ export function KLineChartView() {
           reqSeq = ++loadSeqRef.current;
         }
 
-        const isStale = () => !mountedRef.current || ((type === 'init' || type === 'update') && reqSeq !== loadSeqRef.current);
+        const isStale = () => {
+          const state = useMarketStore.getState();
+          return !mountedRef.current || reqSeq !== loadSeqRef.current || state.market !== mkt ||
+            state.symbol !== sym || state.timeframe !== tf;
+        };
 
         try {
           if (type === 'init' || type === 'update') {
-            useMarketStore.getState().setErrorMessage(null);
-            const [candles, ticker] = await Promise.all([
-              fetchMarketKlines({
-                market: mkt,
-                provider: src.provider,
-                symbol: sym,
-                timeframe: tf,
-                limit: 500,
-                apiKey: src.apiKey,
-                apiSecret: src.apiSecret,
-                feed: src.feed,
-                customBaseUrl: src.customBaseUrl,
-                signal,
-              }),
-              fetchMarketTicker({
-                market: mkt,
-                provider: src.provider,
-                symbol: sym,
-                apiKey: src.apiKey,
-                apiSecret: src.apiSecret,
-                feed: src.feed,
-                customBaseUrl: src.customBaseUrl,
-                signal,
-              }),
-            ]);
+            useMarketStore.setState({ errorMessage: null, connStatus: 'connecting', streamMessage: null });
+            const request = {
+              market: mkt,
+              provider: src.provider,
+              symbol: sym,
+              apiKey: src.apiKey,
+              apiSecret: src.apiSecret,
+              feed: src.feed,
+              customBaseUrl: src.customBaseUrl,
+              signal,
+            };
+            // Metadata can lag by several retries. Never block subscribeBar on it.
+            previousClose = undefined;
+            const initialPct = useMarketStore.getState().priceChange24hPct;
+            void fetchMarketTicker(request).then((ticker) => {
+              if (isStale() || signal?.aborted || !ticker) return;
+              const state = useMarketStore.getState();
+              previousClose = ticker.previousClose;
+              if (ticker.priceChangePercent !== null && state.priceChange24hPct === initialPct) {
+                state.setPriceChange24hPct(changeFromClose(state.lastPrice ?? ticker.lastPrice) ?? ticker.priceChangePercent);
+              }
+              if (ticker.displayName) state.setDisplayName(ticker.displayName);
+            });
+            // Cover a full VWAP session plus the previous boundary, even on 24h symbols.
+            const limit = mkt === 'mt5' && tf === '1m' ? 1500 : mkt === 'mt5' && tf === '2m' ? 750 : 500;
+            const candles = await fetchMarketKlines({ ...request, timeframe: tf, limit });
             if (isStale()) return;
             const last = candles.at(-1);
             if (last) {
-              useMarketStore.getState().setLastPrice(last.close);
-              useMarketStore.getState().setLiveCandle(last);
-            }
-            if (ticker) {
-              if (ticker.priceChangePercent !== null) {
-                useMarketStore.getState().setPriceChange24hPct(ticker.priceChangePercent);
-              }
-              if (ticker.displayName) {
-                useMarketStore.getState().setDisplayName(ticker.displayName);
-              }
+              const pct = changeFromClose(last.close);
+              useMarketStore.setState({
+                lastPrice: last.close, liveCandle: last,
+                ...(pct !== undefined ? { priceChange24hPct: pct } : {}),
+              });
             }
             callback(candles.map(toKLineData), {
               backward: false,
@@ -336,7 +354,7 @@ export function KLineChartView() {
               apiKey: src.apiKey,
               customBaseUrl: src.customBaseUrl,
             });
-            if (!mountedRef.current) return;
+            if (isStale()) return;
             callback(older.map(toKLineData), { backward: false, forward: older.length >= 300 });
           } else {
             callback([], false);
@@ -375,7 +393,13 @@ export function KLineChartView() {
         });
         aggregatorRef.current = aggregator;
 
-        // Leading + trailing throttle (~900ms) for React store while KLineChart canvas updates every tick!
+        // Snapshot feeds update the price and canvas together. Bound React work on bursts of trades.
+        const syncInterval = mkt === 'crypto' ? STORE_SYNC_INTERVAL_MS : 0;
+        const isActive = (): boolean => {
+          const state = useMarketStore.getState();
+          return mountedRef.current && sseClientRef.current === client &&
+            state.symbol === sym && state.market === mkt && state.timeframe === tf;
+        };
         let lastStoreSyncAt = 0;
         let lastSyncedBarTs = seed?.timestamp ?? 0;
         let pendingCandle: Candle | null = null;
@@ -386,15 +410,14 @@ export function KLineChartView() {
             clearTimeout(storeFlushTimerRef.current);
             storeFlushTimerRef.current = null;
           }
-          if (!mountedRef.current || !pendingCandle) return;
+          if (!isActive() || !pendingCandle) return;
           lastStoreSyncAt = Date.now();
           lastSyncedBarTs = pendingCandle.timestamp;
-          const ms = useMarketStore.getState();
-          ms.setLastPrice(pendingCandle.close);
-          ms.setLiveCandle(pendingCandle);
-          if (typeof pendingPct === 'number') {
-            ms.setPriceChange24hPct(pendingPct);
-          }
+          useMarketStore.setState({
+            lastPrice: pendingCandle.close,
+            liveCandle: pendingCandle,
+            ...(pendingPct !== undefined ? { priceChange24hPct: pendingPct } : {}),
+          });
           pendingCandle = null;
           pendingPct = undefined;
         };
@@ -405,6 +428,7 @@ export function KLineChartView() {
             provider: src.provider,
             symbol: sym,
             timeframe: tf,
+            ...(mkt === 'mt5' && seed ? { lastBarTime: seed.timestamp } : {}),
             apiKey: src.apiKey,
             apiSecret: src.apiSecret,
             realtimeApiKey: src.realtimeApiKey,
@@ -413,13 +437,21 @@ export function KLineChartView() {
             customStreamUrl: src.customStreamUrl,
           },
           onConnectionState: (state) => {
-            if (!mountedRef.current) return;
+            if (!isActive()) return;
             if (state === 'connecting') useMarketStore.getState().setConnStatus('connecting');
             else if (state === 'reconnecting') useMarketStore.getState().setConnStatus('reconnecting');
             else if (state === 'offline') useMarketStore.getState().setConnStatus('offline');
           },
           onEvent: (event) => {
-            if (!mountedRef.current) return;
+            if (!isActive()) return;
+            if (event.type === 'tick' && (event.market !== mkt || event.symbol !== sym)) return;
+            if (event.type === 'spot_reference') {
+              if (mkt !== 'commodity' || event.symbol !== sym) return;
+              clearTimeout(referenceTimer);
+              useMarketStore.setState({ spotMid: event.price });
+              referenceTimer = setTimeout(clearReference, 3000);
+              return;
+            }
             if (event.type === 'status') {
               const mapped =
                 event.state === 'connected'
@@ -429,7 +461,13 @@ export function KLineChartView() {
                     : event.state === 'fallback_poll'
                       ? 'polling'
                       : 'reconnecting';
-              useMarketStore.getState().setConnStatus(mapped, event.provider, event.message ?? null);
+              const state = useMarketStore.getState();
+              if (state.connStatus === 'market_closed' && mapped === 'live' && previousClose !== undefined) {
+                // Reload the previous trading day's close and any missing bars after settlement.
+                chart.resetData();
+                return;
+              }
+              state.setConnStatus(mapped, event.provider, event.message ?? null);
               return;
             }
             if (event.type === 'tick') {
@@ -453,20 +491,21 @@ export function KLineChartView() {
               callback(toKLineData(updated));
 
               // Throttled (~1000ms leading + trailing) Worker recomputation for enabled custom indicators ONLY.
-              // Backtests NEVER re-run on live SSE ticks.
+              // Backtests NEVER re-run on live ticks.
               scheduleCustomIndicatorRefresh(false);
 
               pendingCandle = updated;
-              if (typeof event.priceChangePercent === 'number') {
-                pendingPct = event.priceChangePercent;
-              }
+              pendingPct = event.priceChangePercent ?? changeFromClose(updated.close) ?? pendingPct;
               const now = Date.now();
               const elapsed = now - lastStoreSyncAt;
               const rolled = updated.timestamp !== lastSyncedBarTs;
-              if (rolled || elapsed >= 900) {
+              if (rolled || elapsed >= syncInterval) {
                 flushStoreSync();
               } else if (!storeFlushTimerRef.current) {
-                storeFlushTimerRef.current = setTimeout(flushStoreSync, 900 - elapsed);
+                storeFlushTimerRef.current = setTimeout(
+                  flushStoreSync,
+                  syncInterval - elapsed,
+                );
               }
             }
           },
@@ -481,6 +520,7 @@ export function KLineChartView() {
 
     // Default volume sub-pane
     chart.createIndicator({ name: 'VOL' }, false);
+    attachStudies(chart);
 
     const controller = createChartController(chart, {
       setTimeframe: (nextTf) => {

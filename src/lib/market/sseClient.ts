@@ -38,7 +38,7 @@ export class MarketSseClient {
   private scheduleReconnect(): void {
     if (this.closed) return;
     this.opts.onConnectionState?.('reconnecting');
-    const delay = backoffDelay(this.attempt++, 1000, 15_000);
+    const delay = backoffDelay(this.attempt++, 350, 15_000);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
@@ -93,7 +93,11 @@ export class MarketSseClient {
           if (!jsonStr) continue;
           try {
             const event = JSON.parse(jsonStr) as MarketStreamEvent;
-            if (!this.closed) this.opts.onEvent(event);
+            if (this.closed || ac.signal.aborted) return;
+            if (event.type === 'tick' && event.market === 'mt5' && event.barTimestamp) {
+              this.opts.params.lastBarTime = event.barTimestamp;
+            }
+            this.opts.onEvent(event);
           } catch {
             /* ignore malformed line */
           }

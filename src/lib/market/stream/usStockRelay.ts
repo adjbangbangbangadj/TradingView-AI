@@ -7,6 +7,7 @@ import { yahooAdapter } from '../adapters/yahooAdapter';
 import { resolveEastmoneyUsSecid } from '../eastmoneyUsSecid';
 import { parseAlpacaFrames, parseFinnhubTrades } from '../usStockWs';
 import { parseEastmoneyPushData } from './cnAShareRelay';
+import { fetchEastmoneyPush2Json, openEastmoneyPush2Stream } from './eastmoneyPush2';
 import { getMarketSession } from './sessions';
 import { createServerWebSocket, type ServerWebSocketLike } from './wsFactory';
 import type { UpstreamRelayContext, UpstreamRelayHandle } from './types';
@@ -34,9 +35,10 @@ function sanitizeMsg(msg: string, ...secrets: Array<string | undefined>): string
  *    strictly closing old WS on `abort` (Basic tier = 1 concurrent WS) and redacting Key+Secret.
  * 2. `provider` is `eastmoney_us`/`polygon`/`yahoo` + Finnhub key (`realtimeApiKey` or `provider === 'finnhub'`) ->
  *    Finnhub Free WS (`tick_delta`).
- * 3. Default (zero-key domestic direct) -> Eastmoney US SSE (`push2.eastmoney.com/api/qt/stock/sse`,
- *    dynamic `f59` decimal scaling with cached precision across diff frames, `day_cumulative`),
- *    degrading to 2s single-quote snapshot polling on SSE drop.
+ * 3. Default (zero-key domestic direct) -> mirror-aware Eastmoney US snapshot polling
+ *    (~0.3s gap; much fresher than the ~6s SSE snapshots), with dynamic `f59` scaling,
+ *    cached precision and `day_cumulative` volume. SSE remains only for explicit
+ *    `upstreamOverrideUrl` validation.
  * 4. Outside US trading hours (regular/extended) -> quiet `market_closed` (re-checks every 60s).
  */
 export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext): UpstreamRelayHandle {
@@ -62,6 +64,7 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
   let cachedDecimals = 3;
   let lastDayVol: number | undefined;
   let resolvedSecid: string | null = null;
+  let pollInFlight = false;
 
   const dropWs = () => {
     if (connectTimer) clearTimeout(connectTimer);
@@ -119,19 +122,23 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
   };
 
   const pollQuoteOnce = async () => {
-    if (closed) return;
+    if (closed || pollInFlight) return;
+    pollInFlight = true;
     try {
       if (provider === 'eastmoney_us' || (!useAlpacaWs && !useFinnhubWs && provider !== 'polygon' && provider !== 'yahoo')) {
         const secid = await ensureSecid();
         if (secid && !closed) {
-          const url = `https://push2.eastmoney.com/api/qt/stock/get?fields=f43,f47,f58,f59,f60,f170&secid=${encodeURIComponent(secid)}&ut=${EM_UT}&invt=2`;
-          const res = await fetch(url, {
-            headers: { ...EM_HEADERS, Connection: 'close' },
-            cache: 'no-store',
-            signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+          const path =
+            `/api/qt/stock/get?fields=f43,f47,f58,f59,f60,f170&secid=${encodeURIComponent(secid)}` +
+            `&ut=${EM_UT}&invt=2`;
+          const result = await fetchEastmoneyPush2Json(path, {
+            signal,
+            headers: EM_HEADERS,
+            timeoutMs: 550,
+            totalTimeoutMs: 2200,
           });
-          if (res.ok && !closed) {
-            const q = parseEastmoneyUsQuote(await res.json(), cachedDecimals);
+          if (result && !closed) {
+            const q = parseEastmoneyUsQuote(result.data as Parameters<typeof parseEastmoneyUsQuote>[0], cachedDecimals);
             if (q) {
               cachedDecimals = q.decimals;
               emitEastmoneyTick(q.price, q.dayVolume, q.priceChangePercent ?? undefined);
@@ -173,10 +180,12 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
       }
     } catch {
       /* keep polling quietly */
+    } finally {
+      pollInFlight = false;
     }
   };
 
-  const startQuotePolling = (message?: string, intervalMs = 2000) => {
+  const startQuotePolling = (message?: string, intervalMs = 800) => {
     if (pollTimer || closed) return;
     emit({
       type: 'status',
@@ -194,28 +203,43 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     const ac = new AbortController();
     sseAbort = ac;
 
-    let url = params.upstreamOverrideUrl;
-    if (!url) {
+    let path = '';
+    if (!params.upstreamOverrideUrl) {
       const secid = await ensureSecid();
       if (!secid || closed || ac.signal.aborted) {
-        startQuotePolling('美股盘中 2s 快照', 2000);
+        startQuotePolling('美股盘中快照', 800);
         return;
       }
-      url = `https://push2.eastmoney.com/api/qt/stock/sse?fields=f43,f47,f59,f170&secid=${encodeURIComponent(secid)}&ut=${EM_UT}&invt=2`;
+      path =
+        `/api/qt/stock/sse?fields=f43,f47,f59,f170&secid=${encodeURIComponent(secid)}` +
+        `&ut=${EM_UT}&invt=2`;
     }
 
     try {
-      const res = await fetch(url, {
-        headers: EM_HEADERS,
-        cache: 'no-store',
-        signal: AbortSignal.any([signal, ac.signal]),
-      });
-      if (!res.ok || !res.body) {
-        throw new Error(`Eastmoney US SSE HTTP ${res.status}`);
+      const streamSignal = AbortSignal.any([signal, ac.signal]);
+      let res: Response;
+      if (params.upstreamOverrideUrl) {
+        res = await fetch(params.upstreamOverrideUrl, {
+          headers: EM_HEADERS,
+          cache: 'no-store',
+          signal: streamSignal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`Eastmoney US SSE HTTP ${res.status}`);
+        }
+      } else {
+        const opened = await openEastmoneyPush2Stream(path, {
+          signal: streamSignal,
+          headers: EM_HEADERS,
+          connectTimeoutMs: 2500,
+        });
+        if (!opened) throw new Error('Eastmoney US SSE unreachable on all mirrors');
+        res = opened.res;
       }
       stopPolling();
       emit({ type: 'status', state: 'connected', provider: 'eastmoney_us_sse', message: '东方财富美股 SSE 实时' });
 
+      if (!res.body) throw new Error('Eastmoney US SSE response has no body');
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
@@ -252,7 +276,7 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
     }
 
     if (closed || signal.aborted) return;
-    startQuotePolling('东财美股 SSE 重连中，已切换 2s 快照', 2000);
+    startQuotePolling('东财美股 SSE 重连中，已切换快照轮询', 800);
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -265,10 +289,15 @@ export function startUsStockRelay({ params, signal, emit }: UpstreamRelayContext
   const connectWs = () => {
     if (closed || authFailed) return;
 
-    // Default US stock zero-key path: Eastmoney US SSE (or 2s snapshot fallback)
+    // Default US stock zero-key path: mirror-aware fast snapshot polling.
     if (!useAlpacaWs && !useFinnhubWs) {
-      if (provider === 'eastmoney_us' || params.upstreamOverrideUrl) {
+      if (params.upstreamOverrideUrl) {
         void connectEastmoneyUsSse();
+      } else if (provider === 'eastmoney_us') {
+        // The SSE endpoint only pushes US stock snapshots every ~6s, while the
+        // quote snapshot itself refreshes ~twice per second. Poll the snapshot
+        // directly so the default zero-key US feed is roughly 10x fresher.
+        startQuotePolling('美股盘中快照（约 0.3s 刷新）', 300);
       } else {
         startQuotePolling('美股盘中轻量快照 (4s)', 4000);
       }

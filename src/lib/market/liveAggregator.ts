@@ -58,6 +58,12 @@ export function alignCandleTimestamp(
   }
 
   if (market === 'commodity' || market === 'index_futures') {
+    if (market === 'commodity' && timeframe === '1d') {
+      // The source labels a session by its trading date, even after Beijing midnight.
+      const ny = getLocalClock(timestampMs, US_TZ);
+      const day = ny.day + (ny.hour >= 18 ? 1 : 0);
+      return Date.UTC(ny.year, ny.month - 1, day) - 8 * 3600_000;
+    }
     if (timeframe === '1d') {
       const c = getLocalClock(timestampMs, CN_TZ);
       return chinaLocalToUtcMs(c.year, c.month, c.day, 0, 0);
@@ -182,6 +188,10 @@ export class LiveCandleAggregator {
       return null;
     }
 
+    // MT5 bars are aligned to the broker's sessions, including H4 and D1.
+    if (this.market === 'mt5' && (tick.volumeMode !== 'bar_replace' || !Number.isFinite(tick.barTimestamp))) {
+      return null;
+    }
     const bucketTs =
       typeof tick.barTimestamp === 'number' && Number.isFinite(tick.barTimestamp)
         ? tick.barTimestamp

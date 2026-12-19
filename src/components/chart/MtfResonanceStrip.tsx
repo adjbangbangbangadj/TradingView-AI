@@ -2,6 +2,7 @@
 
 import { Compass, RefreshCw } from 'lucide-react';
 import { useChartController } from './ChartControllerProvider';
+import { isSpotMetal } from '@/lib/market/catalog';
 import { getMtfTimeframes, type TrendBias } from '@/lib/market/mtf';
 import { useMarketStore } from '@/lib/store/marketStore';
 import { useMtfStore } from '@/lib/store/mtfStore';
@@ -13,9 +14,24 @@ function biasPillClass(bias: TrendBias): string {
   return 'border-slate-700 bg-slate-800/80 text-slate-300';
 }
 
+function MetalQuote() {
+  const symbol = useMarketStore((s) => s.symbol);
+  const mid = useMarketStore((s) => s.spotMid);
+  if (!isSpotMetal(symbol)) return null;
+  return (
+    <div className="hidden items-center gap-3 whitespace-nowrap text-slate-400 lg:flex">
+      <span title="仅供对照，不写入东方财富 K 线或指标">
+        Swissquote 中间价 <span className="font-mono text-sky-300">{mid?.toFixed(4) ?? '—'}</span>
+      </span>
+      <span className="hidden xl:inline">现货源未提供成交量</span>
+    </div>
+  );
+}
+
 export function MtfResonanceStrip({ onDiagnose }: { onDiagnose: () => void }) {
   const market = useMarketStore((s) => s.market);
   const activeTf = useMarketStore((s) => s.timeframe);
+  const symbol = useMarketStore((s) => s.symbol);
   const setTimeframe = useMarketStore((s) => s.setTimeframe);
 
   const snapshot = useMtfStore((s) => s.snapshot);
@@ -24,7 +40,7 @@ export function MtfResonanceStrip({ onDiagnose }: { onDiagnose: () => void }) {
   const { getController } = useChartController();
 
   const expectedTfs = getMtfTimeframes(market);
-  const matchesMarket = snapshot?.market === market;
+  const matchesMarket = snapshot?.market === market && snapshot.symbol === symbol;
 
   const handleRefresh = () => {
     void refresh({ force: true, activeCandles: getController()?.getCandles() });
@@ -81,6 +97,12 @@ export function MtfResonanceStrip({ onDiagnose }: { onDiagnose: () => void }) {
         )}
       </div>
 
+      {market === 'commodity' && <MetalQuote />}
+      {market === 'mt5' && (
+        <span className="truncate text-slate-400" title="读取本机已登录终端的原生 K 线，成交量为 Tick 次数">
+          {symbol} · MT5 原生 K 线 · Tick 量
+        </span>
+      )}
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"

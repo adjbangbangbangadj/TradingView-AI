@@ -22,7 +22,11 @@ const WEEKDAY_MAP: Record<string, number> = {
   Sat: 6,
 };
 
-export function getLocalClock(timestampMs: number, timeZone: string): LocalClockParts {
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+function clockFormatter(timeZone: string) {
+  const cached = clocks.get(timeZone);
+  if (cached) return cached;
   const dtf = new Intl.DateTimeFormat('en-US', {
     timeZone,
     weekday: 'short',
@@ -33,6 +37,12 @@ export function getLocalClock(timestampMs: number, timeZone: string): LocalClock
     minute: '2-digit',
     hourCycle: 'h23',
   });
+  clocks.set(timeZone, dtf);
+  return dtf;
+}
+
+export function getLocalClock(timestampMs: number, timeZone: string): LocalClockParts {
+  const dtf = clockFormatter(timeZone);
   const map: Record<string, string> = {};
   for (const part of dtf.formatToParts(new Date(timestampMs))) {
     if (part.type !== 'literal') map[part.type] = part.value;
@@ -66,6 +76,9 @@ export function getIndexFuturesSession(region: IndexFuturesRegion, nowMs = Date.
     return getMarketSession('commodity', nowMs);
   }
   if (region === 'cn_cffex') {
+    // CFFEX index futures start at 09:30, after the A-share auction.
+    const cn = getLocalClock(nowMs, 'Asia/Shanghai');
+    if (cn.hour === 9 && cn.minute < 30) return 'closed';
     return getMarketSession('cn_a_share', nowMs);
   }
   // hk_futures (Asia/Hong_Kong):

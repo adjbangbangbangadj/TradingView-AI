@@ -1,8 +1,9 @@
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
 import { resampleFixedMinutes } from '../aggregate';
-import { mapCommodityInstrument } from '../catalog';
+import { isSpotMetal, mapCommodityInstrument } from '../catalog';
 import { fetchWithRetry } from '../fetchWithRetry';
 import { parseChinaDateToUtcMs, parseEastmoneyKlines } from './eastmoneyAdapter';
+import { fetchEastmoneyPush2Json } from '../stream/eastmoneyPush2';
 import { getMarketSession } from '../stream/sessions';
 import { TIMEFRAME_MS, TIMEFRAMES, type Candle, type Timeframe } from '../../types';
 
@@ -10,7 +11,6 @@ const EM_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
   Referer: 'https://quote.eastmoney.com/',
-  Connection: 'close',
 };
 
 const SINA_HEADERS = {
@@ -100,10 +100,14 @@ export async function fetchSinaCommodityQuote(
  * into canonical UTC bar-open timestamps so 15m/1h/4h align deterministically with LiveCandleAggregator.
  */
 export function normalizeCommodityIntradayCandles(candles: readonly Candle[], spanMs: number): Candle[] {
-  return candles.map((c) => ({
-    ...c,
-    timestamp: Math.floor((c.timestamp - spanMs) / spanMs) * spanMs,
-  }));
+  // A session may end with a partial bar (06:00–06:15 even on a 1h chart).
+  // Locate the final millisecond of the interval, not a full span before the close.
+  const byOpen = new Map<number, Candle>();
+  for (const c of candles) {
+    const timestamp = Math.floor((c.timestamp - 1) / spanMs) * spanMs;
+    byOpen.set(timestamp, { ...c, timestamp });
+  }
+  return [...byOpen.values()].sort((a, b) => a.timestamp - b.timestamp);
 }
 
 /**
@@ -175,48 +179,6 @@ export function parseSinaForexIntradayKlines(
   return out;
 }
 
-async function fetchSinaForexIntradayFallback(
-  symbol: string,
-  timeframe: Timeframe,
-  limit: number,
-  signal?: AbortSignal,
-): Promise<Candle[]> {
-  const fxSym = symbol === 'XAUUSD' ? 'fx_sxauusd' : symbol === 'XAGUSD' ? 'fx_sxagusd' : null;
-  if (!fxSym) return [];
-
-  const scale: 1 | 5 | 15 | 30 | 60 =
-    timeframe === '1m' || timeframe === '2m' || timeframe === '3m'
-      ? 1
-      : timeframe === '5m'
-        ? 5
-        : timeframe === '15m'
-          ? 15
-          : timeframe === '30m'
-            ? 30
-            : 60;
-  const mult = timeframe === '4h' ? 4 : timeframe === '3m' ? 3 : timeframe === '2m' ? 2 : 1;
-  const datalen = Math.min(1023, limit * mult + 12);
-  const url =
-    `https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var%20_DATA=/NewForexService.getMinKline` +
-    `?symbol=${encodeURIComponent(fxSym)}&scale=${scale}&datalen=${datalen}`;
-
-  const res = await fetchWithRetry(url, { headers: SINA_HEADERS }, { attempts: 2, timeoutMs: 6000, signal });
-  if (!res.ok) return [];
-  const raw = parseSinaForexIntradayKlines(await res.text(), symbol, scale);
-  if (raw.length === 0) return [];
-
-  // Align timestamps to canonical UTC open boundaries
-  const spanMs = scale * 60_000;
-  const aligned = raw.map((c) => ({ ...c, timestamp: Math.floor(c.timestamp / spanMs) * spanMs }));
-  if (timeframe === '2m' || timeframe === '3m') {
-    return resampleFixedMinutes(aligned, timeframe === '2m' ? 2 : 3, 'utc');
-  }
-  if (timeframe === '4h') {
-    return aggregateUtc4hCandles(aligned);
-  }
-  return aligned;
-}
-
 async function fetchSinaDailyFallback(
   sinaDailySymbol: string,
   limit: number,
@@ -251,6 +213,41 @@ async function fetchSinaDailyFallback(
     }
   }
   return out.slice(-limit);
+}
+
+interface SpotTrends {
+  data?: { market?: number; code?: string; trends?: string[] } | null;
+}
+
+// The intraday feed contains a zero-duration session-open marker followed by
+// minute-close rows. Reject gaps instead of creating partial synthetic candles.
+export function parseSpotTrends(
+  raw: SpotTrends, secid: string, timeframe: Timeframe,
+): Candle[] {
+  const data = raw.data;
+  if (!data || `${data.market}.${data.code}` !== secid || !Array.isArray(data.trends)) return [];
+  if (TIMEFRAME_MS[timeframe] > TIMEFRAME_MS['1h']) return [];
+  const rows = parseEastmoneyKlines(data.trends);
+  if (rows.length < 2 || rows.length !== data.trends.length) return [];
+  const first = rows[0]!;
+  if (first.timestamp % TIMEFRAME_MS['1h'] !== 0 || first.high !== first.low) return [];
+  for (let i = 1; i < rows.length; i++) {
+    const b = rows[i]!;
+    if (b.timestamp - rows[i - 1]!.timestamp !== 60000 || b.low <= 0 ||
+        b.low > Math.min(b.open, b.close) || b.high < Math.max(b.open, b.close) || b.volume < 0) return [];
+  }
+  const minutes = normalizeCommodityIntradayCandles(rows.slice(1), 60_000);
+  return resampleFixedMinutes(minutes, TIMEFRAME_MS[timeframe] / 60_000, 'utc');
+}
+
+async function fetchSpotTrends(secid: string, timeframe: Timeframe, signal?: AbortSignal) {
+  const path = '/api/qt/stock/trends2/get?fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13' +
+    '&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=1&iscr=0&iscca=0&secid=' + encodeURIComponent(secid);
+  const result = await fetchEastmoneyPush2Json<SpotTrends>(path, {
+    headers: EM_HEADERS, signal: signal ?? AbortSignal.timeout(3000),
+    timeoutMs: 700, totalTimeoutMs: 1800,
+  });
+  return result ? parseSpotTrends(result.data, secid, timeframe) : [];
 }
 
 function kltForCommodityTimeframe(tf: Timeframe): string {
@@ -305,14 +302,15 @@ export const commodityAdapter: MarketAdapter = {
 
     let candles: Candle[] = [];
     let primaryErr: unknown = null;
+    const canUseTrends = isSpotMetal(spec.symbol) && !endTime && TIMEFRAME_MS[timeframe] <= TIMEFRAME_MS['1h'];
 
     try {
       const res = await fetchWithRetry(
         `https://push2his.eastmoney.com${path}`,
         { headers: EM_HEADERS },
         {
-          attempts: 4,
-          timeoutMs: 5000,
+          attempts: canUseTrends ? 2 : 4,
+          timeoutMs: canUseTrends ? 950 : 5000,
           fallbackUrls: [
             `https://82.push2his.eastmoney.com${path}`,
             `https://33.push2his.eastmoney.com${path}`,
@@ -332,7 +330,12 @@ export const commodityAdapter: MarketAdapter = {
       const json = (await res.json()) as EastmoneyKlineResponse;
       const rows = json.data?.klines;
       if (rows && rows.length > 0) {
-        const raw = parseEastmoneyKlines(rows);
+        const raw = parseEastmoneyKlines(rows).filter((bar) =>
+          bar.high >= Math.max(bar.open, bar.close) &&
+          bar.low <= Math.min(bar.open, bar.close) &&
+          bar.volume >= 0 &&
+          (!isSpotMetal(spec.symbol) || bar.low > 0),
+        );
         if (timeframe === '1m') {
           candles = normalizeCommodityIntradayCandles(raw, TIMEFRAME_MS['1m']);
         } else if (timeframe === '2m' || timeframe === '3m') {
@@ -351,12 +354,18 @@ export const commodityAdapter: MarketAdapter = {
       primaryErr = err;
     }
 
-    if (candles.length === 0) {
+    if (!candles.length && canUseTrends && !signal?.aborted) {
       try {
-        candles =
-          timeframe === '1d'
-            ? await fetchSinaDailyFallback(spec.sinaDailySymbol, limit, signal)
-            : await fetchSinaForexIntradayFallback(spec.symbol, timeframe, limit, signal);
+        candles = await fetchSpotTrends(spec.secid, timeframe, signal);
+      } catch {
+        // Preserve the primary error if both endpoints are unavailable.
+      }
+    }
+
+    // Never silently replace an Eastmoney spot chart with a different OTC price series.
+    if (candles.length === 0 && timeframe === '1d' && !isSpotMetal(spec.symbol)) {
+      try {
+        candles = await fetchSinaDailyFallback(spec.sinaDailySymbol, limit, signal);
       } catch {
         // surface primaryErr below
       }
@@ -388,7 +397,7 @@ export const commodityAdapter: MarketAdapter = {
     }
 
     const session = getMarketSession('commodity');
-    const quote = await fetchSinaCommodityQuote(spec.sinaCode, signal);
+    const quote = isSpotMetal(spec.symbol) ? null : await fetchSinaCommodityQuote(spec.sinaCode, signal);
     if (quote) {
       return {
         lastPrice: quote.price,
@@ -398,7 +407,7 @@ export const commodityAdapter: MarketAdapter = {
       };
     }
 
-    // Fallback to latest daily kline close
+    // Spot change and chart prices must use the same trading-day close.
     const bars = await this.fetchKlines({ symbol: spec.symbol, timeframe: '1d', limit: 2, signal });
     const last = bars.at(-1);
     const prev = bars.length >= 2 ? bars.at(-2) : undefined;
@@ -409,6 +418,7 @@ export const commodityAdapter: MarketAdapter = {
       prev && prev.close > 0 ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(4)) : null;
     return {
       lastPrice: last.close,
+      previousClose: prev?.close,
       priceChangePercent: pct,
       displayName: spec.displayName,
       marketState: session === 'open' ? 'open' : 'closed',

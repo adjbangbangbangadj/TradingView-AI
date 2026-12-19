@@ -13,6 +13,7 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: projectRoot,
   serverExternalPackages: ['undici'],
   outputFileTracingIncludes: {
+    '/api/market/*': ['./scripts/mt5_quotes.py'],
     '/api/market/stream': ['./node_modules/undici/**/*'],
   },
   experimental: {

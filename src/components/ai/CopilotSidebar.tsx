@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from 'ai';
-import { AlertCircle, BookOpen, MessageSquare, Plug, RotateCcw, Settings2 } from 'lucide-react';
+import { AlertCircle, BookOpen, List, MessageSquare, Plug, RotateCcw, Settings2 } from 'lucide-react';
 import { ByokSettingsModal } from './ByokSettingsModal';
 import { ChatInput } from './ChatInput';
 import { ChatMessageList } from './ChatMessageList';
 import { McpToolboxModal } from './McpToolboxModal';
 import { PersonaSelect } from './PersonaSelect';
+import { MarketWatchlist } from '@/components/chart/MarketWatchlist';
 import { useChartController } from '@/components/chart/ChartControllerProvider';
 import { PlaybookManager } from '@/components/playbook/PlaybookManager';
 import { buildChartContext, serializeContext, type ChartContext } from '@/lib/ai/contextSerializer';
@@ -44,10 +45,13 @@ function extractLastUserText(messages: readonly UIMessage[]): { id?: string; tex
   return { text: '' };
 }
 
-export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: number }) {
+export function CopilotSidebar({ mtfTriggerNonce = 0, searchNonce = 0 }: { mtfTriggerNonce?: number; searchNonce?: number }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'chat' | 'playbook'>('chat');
+  const [activeTab, setActiveTab] = useState<'watchlist' | 'chat' | 'playbook'>('watchlist');
+  useEffect(() => {
+    if (searchNonce) setActiveTab('watchlist');
+  }, [searchNonce]);
   const { getController } = useChartController();
 
   const chartReady = useChartStore((s) => s.ready);
@@ -251,15 +255,21 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
     >
       {/* Top bar: Tab switch + BYOK profile */}
       <div className="space-y-2 border-b border-slate-800/90 bg-[#111622] p-2.5">
-        {/* Sidebar Tabs: AI 对话 | 交易体系 */}
-        <div className="grid grid-cols-2 gap-1 rounded-md bg-slate-950 p-0.5 ring-1 ring-slate-800">
+        <div className="grid grid-cols-3 gap-1">
+          <button type="button" aria-pressed={activeTab === 'watchlist'} onClick={() => setActiveTab('watchlist')}
+            data-testid="tab-watchlist"
+            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-semibold transition ${activeTab === 'watchlist'
+              ? 'bg-blue-500/15 text-blue-300' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
+            <List className="h-4 w-4" />行情
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('chat')}
+            aria-pressed={activeTab === 'chat'}
             data-testid="tab-chat"
-            className={`flex items-center justify-center gap-1.5 rounded py-1 text-xs font-semibold transition ${
+            className={`flex items-center justify-center gap-1 rounded py-1.5 text-xs font-semibold transition ${
               activeTab === 'chat'
-                ? 'bg-indigo-600 text-white shadow-xs'
+                ? 'bg-blue-500/15 text-blue-300'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -269,10 +279,11 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
           <button
             type="button"
             onClick={() => setActiveTab('playbook')}
+            aria-pressed={activeTab === 'playbook'}
             data-testid="tab-playbook"
-            className={`flex items-center justify-center gap-1.5 rounded py-1 text-xs font-semibold transition ${
+            className={`flex items-center justify-center gap-1 rounded py-1.5 text-xs font-semibold transition ${
               activeTab === 'playbook'
-                ? 'bg-indigo-600 text-white shadow-xs'
+                ? 'bg-blue-500/15 text-blue-300'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -353,10 +364,11 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
         )}
       </div>
 
+      <MarketWatchlist visible={activeTab === 'watchlist'} searchNonce={searchNonce} />
       {activeTab === 'playbook' ? (
         <PlaybookManager />
       ) : (
-        <>
+        <div className={activeTab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
           {/* Messages */}
           <ChatMessageList
             messages={messages}
@@ -383,7 +395,7 @@ export function CopilotSidebar({ mtfTriggerNonce = 0 }: { mtfTriggerNonce?: numb
             onReviewDrawings={handleReviewDrawings}
             onMtfDiagnose={handleMtfDiagnose}
           />
-        </>
+        </div>
       )}
 
       <ByokSettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

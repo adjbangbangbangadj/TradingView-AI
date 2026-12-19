@@ -1,4 +1,4 @@
-export const MARKETS = ['crypto', 'us_stock', 'cn_a_share', 'commodity', 'index_futures'] as const;
+export const MARKETS = ['crypto', 'us_stock', 'cn_a_share', 'commodity', 'mt5', 'index_futures'] as const;
 export type MarketType = (typeof MARKETS)[number];
 
 export const PROVIDERS = [
@@ -13,6 +13,7 @@ export const PROVIDERS = [
   'eastmoney_commodity',
   'eastmoney_futures',
   'custom_http',
+  'mt5',
 ] as const;
 export type ProviderId = (typeof PROVIDERS)[number];
 

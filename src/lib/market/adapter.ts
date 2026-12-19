@@ -61,6 +61,7 @@ export interface FetchKlinesParams {
 }
 
 export interface TickerSnapshot {
+  previousClose?: number;
   lastPrice: number;
   priceChangePercent: number | null;
   displayName?: string;

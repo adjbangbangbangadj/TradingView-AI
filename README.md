@@ -7,10 +7,12 @@
 ## 一、核心特性
 
 ### 1. 多市场覆盖 + 统一服务端 SSE 实时推流网关
-- **三大市场开箱即用**：
-  - **加密货币（Crypto）**：默认接入 Binance 历史 K 线与服务端 WS 中继，内置 **Binance WS ⇄ OKX WS** 5 秒无感自动故障转移（支持手动切换主备源）。
+- **多市场行情**
+
+  - **加密货币（Crypto）** 默认使用 Binance，可手动选择 OKX。WebSocket 连接慢时先读取同一交易所的快照，避免切换交易所造成跳价。
+  - **MT5** 可选接入本机 Windows 终端，显示经纪商原生 K 线和 Tick 量。
   - **美股（US Equities）**：零密钥默认使用 Yahoo Finance（支持美东交易时段 `1h → 4h` 确定性聚合）；支持配置 **Finnhub WS**、**Alpaca IEX WS** 或 **Polygon.io** BYOD Key 获取盘中实时成交流。
-  - **A 股（CN A-Shares）**：零密钥默认使用东方财富前复权（`fqt=1`）+ **腾讯财经自动容灾回退**（彻底规避并发 `UND_ERR_SOCKET` 连接重置），盘中接入东方财富实时 SSE + 2 秒轻量快照自动降级，非交易时段自动进入休市静默；同时支持对接本地 **AkShare / Tushare 自定义 HTTP + SSE 桥接服务**。
+  - **A 股（CN A-Shares）**：零密钥默认使用东方财富前复权（`fqt=1`）+ **腾讯财经自动容灾回退**（彻底规避并发 `UND_ERR_SOCKET` 连接重置），盘中接入东方财富实时 SSE 和备用快照，非交易时段自动进入休市静默；同时支持对接本地 **AkShare / Tushare 自定义 HTTP + SSE 桥接服务**。
 - **零闪烁实时合成（`LiveCandleAggregator`）**：统一通过 `/api/market/stream` 服务端网关将上游 WS/SSE 归一化为标准事件流（密钥仅走请求头，URL 零暴露），前端兼容 `bar_replace` / `tick_delta` / `day_cumulative` 三种成交量口径，精确对齐各市场开收盘时间戳，实时更新 K 线而不重置缩放或丢失任何画线覆盖物。
 
 ### 2. BYOK 大模型看盘助手 + 确定性指标（No LLM Math）
@@ -131,6 +133,23 @@ PORT=3000 npm run start:standalone
 ---
 
 ## 四、配置指南（BYOK / BYOD / MCP / 环境变量）
+
+### Windows 本机 MT5 行情（可选）
+
+在项目根目录用 64 位 Python 3.14 安装依赖，已安装的机器可跳过。
+
+```powershell
+python -m venv .venv-mt5
+.\.venv-mt5\Scripts\python.exe -m pip install -r scripts\requirements-mt5.txt
+```
+
+打开并登录本机 MT5。启动项目后通过 localhost 访问网页，在右侧 **行情** 中选择贵金属、能源、外汇等分类，点击标有 MT5 的品种，或在全部分类下输入经纪商的完整代码（保留后缀和大小写），选择 MT5 终端。首次读取会将该品种加入终端的市场报价列表。此功能只读行情，不提交交易，不需要在网页输入登录信息。仅供本机使用，请将服务绑定到回环地址，例如 `npm run dev -- --hostname 127.0.0.1`。
+
+服务会按需启动 Python 进程，约每 50 毫秒检查报价和原生 K 线，合并两次检查之间的变化。图表沿用终端的最高价、最低价和 Tick 量，无法从这些快照还原每笔 Tick。断线期间不混入其他报价源。休市时如果无法校准时钟，请等待新报价，或按经纪商当前时差手动指定偏移。
+
+- `MT5_TERMINAL` 可指定完整终端路径，默认使用 `C:\Program Files\MetaTrader 5\terminal64.exe`。
+- `MT5_PYTHON` 可指定兼容的 Python 解释器，默认使用 `python`。独立部署时在该解释器环境内单独安装依赖。
+- `MT5_OFFSET_MINUTES` 可设置终端时间戳相对 UTC 的偏移分钟数。如终端返回的时间比 UTC 快两小时则填 120。当前偏移应用于整段历史，跨夏令时的历史时间可能有一小时偏差。
 
 > **隐私与安全原则**：所有大模型 API Key、行情源 API Key 以及 MCP 访问令牌**仅保存在您本地浏览器的 `localStorage` 中**，按单次请求通过请求体/Header 转发至本地服务端路由，**服务端永不落盘、永不打印日志，且所有错误回执均做自动脱敏（`***`）**。
 

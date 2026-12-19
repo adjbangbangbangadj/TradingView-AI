@@ -1,4 +1,3 @@
-import { binanceAdapter } from './binanceAdapter';
 import { MarketProviderError, type FetchKlinesParams, type MarketAdapter, type TickerSnapshot } from '../adapter';
 import { resampleFixedMinutes } from '../aggregate';
 import { normalizeSymbolForMarket, toOkxInstId } from '../catalog';
@@ -83,11 +82,11 @@ export const okxAdapter: MarketAdapter = {
       const finalCandles =
         params.timeframe === '2m' ? resampleFixedMinutes(candles, 2, 'utc').slice(-params.limit) : candles;
       if (finalCandles.length > 0) return finalCandles;
-    } catch {
-      // Seamless fallback to Binance REST if OKX REST is unreachable
-      return binanceAdapter.fetchKlines(params);
+    } catch (err) {
+      if (params.signal?.aborted) throw err;
+      throw new MarketProviderError('UPSTREAM_ERROR', 'OKX 行情暂不可用，请重试或手动切换交易所', 'okx');
     }
-    return binanceAdapter.fetchKlines(params);
+    throw new MarketProviderError('EMPTY_DATA', 'OKX 未返回有效 K 线', 'okx');
   },
 
   async fetchTicker(params): Promise<TickerSnapshot> {
@@ -113,7 +112,7 @@ export const okxAdapter: MarketAdapter = {
         : null;
       return { lastPrice: last, priceChangePercent: pct, marketState: 'open' };
     } catch {
-      return binanceAdapter.fetchTicker(params);
+      throw new MarketProviderError('UPSTREAM_ERROR', 'OKX 报价暂不可用', 'okx');
     }
   },
 };

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseEastmoneyPushData } from './cnAShareRelay';
-import { parseBinanceWsPayload, parseOkxWsPayload } from './cryptoRelay';
+import {
+  buildBinanceCombinedStreamUrl,
+  parseBinanceAggTradePayload,
+  parseBinanceWsPayload,
+  parseOkxWsPayload,
+} from './cryptoRelay';
 import { handleMarketStreamPost } from './gateway';
 import type { UpstreamRelayContext } from './types';
 
@@ -100,6 +105,26 @@ describe('Upstream wire parsers (Binance / OKX / Eastmoney)', () => {
       price: 45120,
       volume: 34.2,
     });
+  });
+
+  it('parses Binance combined-stream aggTrade frames and builds the combined URL', () => {
+    const trade = parseBinanceAggTradePayload(
+      {
+        e: 'aggTrade',
+        E: 1797603770616,
+        s: 'BTCUSDT',
+        p: '44173.79000000',
+        q: '0.02277000',
+        T: 1797603770615,
+      },
+      'BTCUSDT',
+    );
+    expect(trade).toEqual({ price: 44173.79, volume: 0.02277, timestamp: 1797603770616 });
+    expect(parseBinanceAggTradePayload({ e: 'aggTrade', s: 'ETHUSDT', p: '1', q: '1', E: 1 }, 'BTCUSDT')).toBeNull();
+    expect(parseBinanceAggTradePayload({ e: 'kline', p: '1', q: '1', E: 1 }, 'BTCUSDT')).toBeNull();
+    expect(buildBinanceCombinedStreamUrl('BTCUSDT', '1m')).toBe(
+      'wss://data-stream.binance.vision/stream?streams=btcusdt@aggTrade/btcusdt@kline_1m',
+    );
   });
 
   it('parses Eastmoney push2 SSE payload scaling f43/100 and f170/100', () => {

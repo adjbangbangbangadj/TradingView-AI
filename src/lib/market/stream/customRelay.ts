@@ -1,10 +1,12 @@
 import { customBridgeAdapter } from '../adapters/customBridgeAdapter';
 import type { UpstreamRelayContext, UpstreamRelayHandle, VolumeMode } from './types';
 
+const POLL_INTERVAL_MS = 1000;
+
 /**
  * Custom local bridge real-time relay (AkShare / Tushare / Python service):
  * - If `customStreamUrl` is set, connects to upstream SSE and forwards normalized ticks.
- * - Otherwise polls `customBaseUrl` every 3s for latest quote snapshot.
+ * - Otherwise polls `customBaseUrl` about once per second for the latest quote snapshot.
  */
 export function startCustomBridgeRelay({ params, signal, emit }: UpstreamRelayContext): UpstreamRelayHandle {
   const sym = params.symbol.trim();
@@ -15,6 +17,7 @@ export function startCustomBridgeRelay({ params, signal, emit }: UpstreamRelayCo
   let closed = false;
   let sseAbort: AbortController | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollInFlight = false;
 
   const stopPolling = () => {
     if (pollTimer) clearInterval(pollTimer);
@@ -23,9 +26,10 @@ export function startCustomBridgeRelay({ params, signal, emit }: UpstreamRelayCo
 
   const startPoll = () => {
     if (pollTimer || closed || !baseUrl) return;
-    emit({ type: 'status', state: 'fallback_poll', provider: 'custom_http', message: '本地桥接 3s 轮询' });
+    emit({ type: 'status', state: 'fallback_poll', provider: 'custom_http', message: '本地桥接 1s 轮询' });
     const poll = async () => {
-      if (closed) return;
+      if (closed || pollInFlight) return;
+      pollInFlight = true;
       try {
         const snap = await customBridgeAdapter.fetchTicker({
           symbol: sym,
@@ -47,10 +51,12 @@ export function startCustomBridgeRelay({ params, signal, emit }: UpstreamRelayCo
         }
       } catch {
         /* keep polling */
+      } finally {
+        pollInFlight = false;
       }
     };
     void poll();
-    pollTimer = setInterval(() => void poll(), 3000);
+    pollTimer = setInterval(() => void poll(), POLL_INTERVAL_MS);
   };
 
   const connectSse = async () => {

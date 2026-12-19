@@ -1,6 +1,56 @@
 'use client';
 
-import type { ConnStatus } from '@/lib/types';
+import { useEffect, useState } from 'react';
+import { formatRemaining, nextOpen } from '@/lib/market/stream/nextOpen';
+import { useMarketStore } from '@/lib/store/marketStore';
+import type { ConnStatus, MarketType } from '@/lib/types';
+
+const beijingTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', weekday: 'short', month: 'numeric', day: 'numeric',
+  hour: '2-digit', minute: '2-digit', hour12: false,
+});
+
+function ClosedSession({ message }: { message?: string | null }) {
+  const market = useMarketStore(s => s.market);
+  const symbol = useMarketStore(s => s.symbol);
+  return <OpenCountdown key={market + ':' + symbol} market={market} symbol={symbol} message={message} />;
+}
+
+function OpenCountdown({ market, symbol, message }: {
+  market: MarketType;
+  symbol: string;
+  message?: string | null;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const [target] = useState(() => nextOpen(market, symbol, now));
+  const pending = target !== null && now < target;
+  useEffect(() => {
+    if (!pending) return;
+    const update = () => setNow(Date.now());
+    const timer = window.setInterval(update, 1000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [pending]);
+
+  if (target === null) return <>休市静默</>;
+  if (!pending) return <>等待开盘报价</>;
+  const event = market === 'us_stock' ? '盘前' :
+    market === 'cn_a_share' && new Date(target).getUTCMinutes() === 15 ? '集合竞价' : '开盘';
+  const at = beijingTime.format(target);
+  const title = symbol + ' · 预计' + event + ' ' + at + '（北京时间，按常规交易时段）';
+  return (
+    <span className="inline-flex items-center gap-1.5" title={message ? title + '\n' + message : title}>
+      <span className="hidden lg:inline">休市 ·</span>
+      <span>距{event}</span>
+      <time className="tabular-nums text-slate-100" dateTime={new Date(target).toISOString()}>
+        {formatRemaining(target - now)}
+      </time>
+    </span>
+  );
+}
 
 const STATUS_META: Record<ConnStatus, { label: string; dot: string; text: string }> = {
   live: { label: 'SSE 实时', dot: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]', text: 'text-emerald-300' },
@@ -13,6 +63,7 @@ const STATUS_META: Record<ConnStatus, { label: string; dot: string; text: string
 };
 
 const PROVIDER_SHORT: Record<string, string> = {
+  mt5: 'MT5',
   binance: 'Binance',
   okx: 'OKX',
   finnhub: 'Finnhub',
@@ -22,6 +73,8 @@ const PROVIDER_SHORT: Record<string, string> = {
   eastmoney_us_sse: '东财美股SSE',
   eastmoney_us: '东财美股',
   eastmoney_commodity: '东财贵金属',
+  eastmoney_spot: '东财实时',
+  swissquote_spot: 'Swissquote',
   sina_commodity: '新浪贵金属',
   eastmoney_futures: '东财股指',
   sina_futures: '新浪股指',
@@ -57,7 +110,9 @@ export function ConnectionIndicator({
       data-provider={provider ?? ''}
     >
       <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
-      <span className={`font-medium ${meta.text}`}>{displayLabel}</span>
+      <span className={`font-medium ${meta.text}`}>
+        {status === 'market_closed' ? <ClosedSession message={message} /> : displayLabel}
+      </span>
     </div>
   );
 }

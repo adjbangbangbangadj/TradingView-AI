@@ -224,7 +224,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                 }`}
               >
                 <div className="font-semibold">东方财富美股</div>
-                <div className="text-[10px] opacity-75">默认 · 免 Key 国内直连 + SSE</div>
+                <div className="text-[10px] opacity-75">默认 · 免 Key 国内直连 · 约 0.5s 快照</div>
               </button>
 
               <button
@@ -351,7 +351,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
               <div className="mt-3 rounded-md border border-slate-800/70 bg-slate-950/40 p-2.5">
                 <label className="block">
                   <span className="mb-1 flex items-center justify-between text-[11px] text-slate-300">
-                    <span>可选：Finnhub 实时 WS Key（留空则自动走东方财富美股 SSE / 快照）</span>
+                    <span>可选：Finnhub 实时 WS Key（留空则自动走东方财富美股快速快照）</span>
                   </span>
                   <div className="relative">
                     <input
@@ -444,7 +444,7 @@ export function DataSourceModal({ open, onClose }: { open: boolean; onClose: () 
                 </label>
                 <label className="block">
                   <span className="mb-1 block text-[11px] text-slate-300">
-                    可选实时推流 SSE URL <span className="text-slate-500">（留空则 3s 轮询）</span>
+                    可选实时推流 SSE URL <span className="text-slate-500">（留空则 1s 轮询）</span>
                   </span>
                   <input
                     type="url"

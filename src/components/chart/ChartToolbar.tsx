@@ -1,18 +1,20 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, Code2, Database, Eraser, FlaskConical, Layers, Search, TrendingUp } from 'lucide-react';
+import { IndicatorMenu } from './IndicatorMenu';
+
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Database, Eraser, FlaskConical, Search, TrendingUp } from 'lucide-react';
 import { useChartController } from './ChartControllerProvider';
 import { ConnectionIndicator } from './ConnectionIndicator';
 import { CustomIndicatorModal } from './CustomIndicatorModal';
 import { DataSourceModal } from './DataSourceModal';
 import type { IndicatorName } from '@/lib/chart/controller';
-import { isTimeframeSupported, MARKET_META, normalizeSymbolForMarket } from '@/lib/market/catalog';
+import { isTimeframeSupported } from '@/lib/market/catalog';
 import { useBacktestStore } from '@/lib/store/backtestStore';
 import { useChartStore } from '@/lib/store/chartStore';
-import { useCustomIndicatorStore } from '@/lib/store/customIndicatorStore';
 import { useMarketStore } from '@/lib/store/marketStore';
-import { MARKETS, type MarketType, type Timeframe } from '@/lib/types';
+import { instrument } from '@/lib/market/watchlist';
+import type { Timeframe } from '@/lib/types';
 
 const PRIMARY_TIMEFRAMES: readonly Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const EXTRA_TIMEFRAMES: readonly Timeframe[] = ['2m', '3m', '30m'];
@@ -26,31 +28,42 @@ const QUICK_INDICATORS: { name: IndicatorName; label: string; params?: number[] 
   { name: 'MACD', label: 'MACD' },
 ];
 
-export function ChartToolbar() {
+const priceFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 });
+
+function LivePrice() {
+  const lastPrice = useMarketStore((s) => s.lastPrice);
+  const priceChange24hPct = useMarketStore((s) => s.priceChange24hPct);
+  const pctPositive = (priceChange24hPct ?? 0) >= 0;
+  return (
+    <>
+      <span className="text-sm font-semibold text-slate-100" data-testid="live-price">
+        {lastPrice !== null ? priceFormat.format(lastPrice) : '--'}
+      </span>
+      {priceChange24hPct !== null && (
+        <span className={pctPositive ? 'text-emerald-400' : 'text-rose-400'}>
+          {pctPositive ? '+' : ''}
+          {priceChange24hPct.toFixed(2)}%
+        </span>
+      )}
+    </>
+  );
+}
+
+export function ChartToolbar({ onSearch }: { onSearch: () => void }) {
   const market = useMarketStore((s) => s.market);
   const symbol = useMarketStore((s) => s.symbol);
-  const displayName = useMarketStore((s) => s.displayName);
+  const item = instrument(market, symbol);
   const timeframe = useMarketStore((s) => s.timeframe);
   const connStatus = useMarketStore((s) => s.connStatus);
   const streamProvider = useMarketStore((s) => s.streamProvider);
   const streamMessage = useMarketStore((s) => s.streamMessage);
-  const lastPrice = useMarketStore((s) => s.lastPrice);
-  const priceChange24hPct = useMarketStore((s) => s.priceChange24hPct);
-  const setMarket = useMarketStore((s) => s.setMarket);
-  const setSymbol = useMarketStore((s) => s.setSymbol);
   const setTimeframe = useMarketStore((s) => s.setTimeframe);
-  const setErrorMessage = useMarketStore((s) => s.setErrorMessage);
 
-  const activeIndicators = useChartStore((s) => s.activeIndicators);
   const aiOverlayCount = useChartStore((s) => s.aiOverlayCount);
   const backtestOverlayCount = useChartStore((s) => s.backtestOverlayCount);
-  const enabledCustomCount = useCustomIndicatorStore(
-    (s) => s.indicators.filter((i) => i.enabled).length,
-  );
   const clearBacktestResult = useBacktestStore((s) => s.clearResult);
   const { getController } = useChartController();
 
-  const [customTicker, setCustomTicker] = useState('');
   const [dsModalOpen, setDsModalOpen] = useState(false);
   const [customIndModalOpen, setCustomIndModalOpen] = useState(false);
   const [tfMenuOpen, setTfMenuOpen] = useState(false);
@@ -67,28 +80,6 @@ export function ChartToolbar() {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [tfMenuOpen]);
 
-  const meta = MARKET_META[market];
-
-  const handleTickerSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const normalized = normalizeSymbolForMarket(market, customTicker);
-    if (!normalized) {
-      setErrorMessage(`代码 "${customTicker}" 不符合${meta.label}格式（${meta.placeholder}）`);
-      return;
-    }
-    setSymbol(normalized);
-    setCustomTicker('');
-  };
-
-  const toggleIndicator = (ind: (typeof QUICK_INDICATORS)[number]) => {
-    const ctl = getController();
-    if (!ctl) return;
-    if (ctl.hasIndicator(ind.name)) {
-      ctl.removeIndicator(ind.name);
-    } else {
-      ctl.addIndicator({ name: ind.name, params: ind.params });
-    }
-  };
 
   const clearAi = () => {
     getController()?.clearAiDrawings();
@@ -99,91 +90,30 @@ export function ChartToolbar() {
     clearBacktestResult();
   };
 
-  const pctPositive = (priceChange24hPct ?? 0) >= 0;
-
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 bg-[#111622] px-2.5 text-slate-200">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 py-1 border-b border-slate-800/90 bg-[#111622] px-2.5 text-slate-200">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex-nowrap">
           {/* Brand */}
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="hidden shrink-0 items-center gap-1.5 xl:flex">
             <div className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-500/20 text-indigo-400 ring-1 ring-indigo-500/30">
               <TrendingUp className="h-4 w-4" />
             </div>
           </div>
 
-          {/* Market tabs (always visible) */}
-          <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-slate-950 p-0.5 ring-1 ring-slate-800">
-            {MARKETS.map((m: MarketType) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setMarket(m)}
-                data-testid={`market-${m}`}
-                className={`rounded px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition ${
-                  market === m
-                    ? 'bg-emerald-600/90 text-white shadow-xs'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
-                }`}
-              >
-                {MARKET_META[m].label}
-              </button>
-            ))}
-          </div>
-
-          {/* Watchlist pills (bounded horizontal scroll so timeframes never get pushed off-screen) */}
-          <div className="flex max-w-[210px] shrink items-center gap-0.5 overflow-x-auto rounded-md bg-slate-900/90 p-0.5 ring-1 ring-slate-800 xl:max-w-[300px] 2xl:max-w-[420px]">
-            {meta.watchlist.map((w) => (
-              <button
-                key={w.symbol}
-                type="button"
-                onClick={() => setSymbol(w.symbol, w.displayName)}
-                data-testid={`symbol-${w.symbol}`}
-                className={`shrink-0 rounded px-2 py-1 text-xs font-semibold whitespace-nowrap transition ${
-                  symbol === w.symbol
-                    ? 'bg-indigo-500 text-white shadow-xs'
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
-                }`}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Custom symbol input */}
-          <form onSubmit={handleTickerSubmit} className="relative flex shrink-0 items-center">
-            <Search className="pointer-events-none absolute left-2 h-3 w-3 text-slate-500" />
-            <input
-              type="text"
-              value={customTicker}
-              onChange={(e) => setCustomTicker(e.target.value)}
-              placeholder={meta.placeholder}
-              data-testid="custom-symbol-input"
-              className="w-24 rounded-md border border-slate-800 bg-slate-950 py-1 pr-2 pl-6 text-[11px] text-slate-100 placeholder:text-slate-500 focus:w-32 focus:border-indigo-500 focus:outline-none transition-all"
-            />
-          </form>
-
-          {/* Live price readout */}
-          <div className="hidden shrink-0 items-baseline gap-1.5 font-mono text-xs lg:flex">
-            {displayName && !meta.watchlist.some((w) => w.symbol === symbol) && (
-              <span className="max-w-[80px] truncate font-sans text-[11px] text-slate-400">
-                {displayName}
-              </span>
-            )}
-            <span className="text-sm font-semibold text-slate-100" data-testid="live-price">
-              {lastPrice !== null ? lastPrice.toLocaleString('en-US', { maximumFractionDigits: 4 }) : '--'}
-            </span>
-            {priceChange24hPct !== null && (
-              <span className={pctPositive ? 'text-emerald-400' : 'text-rose-400'}>
-                {pctPositive ? '+' : ''}
-                {priceChange24hPct.toFixed(2)}%
-              </span>
-            )}
+          <button onClick={onSearch} aria-label="在右侧搜索品种" title="在右侧行情列表搜索品种"
+            className="flex h-8 max-w-60 shrink-0 items-center gap-2 rounded-md px-2 text-sm font-semibold hover:bg-slate-800">
+            <Search size={15} className="shrink-0 text-slate-400" />
+            <span className="truncate">{symbol}</span>
+            <span className="hidden shrink-0 text-xs font-normal text-slate-400 2xl:inline">{item.category}</span>
+          </button>
+          <div className="flex min-w-[124px] shrink-0 items-baseline gap-1.5 font-mono text-xs">
+            <LivePrice />
           </div>
 
           <div className="h-5 w-px shrink-0 bg-slate-800" />
 
-          {/* Timeframe switcher (ALWAYS pinned & visible across all 5 markets) */}
+          {/* Timeframe switcher (ALWAYS pinned & visible across all markets) */}
           <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-slate-900/90 p-0.5 ring-1 ring-slate-800">
             {PRIMARY_TIMEFRAMES.map((tf: Timeframe) => {
               const supported = isTimeframeSupported(market, tf);
@@ -268,54 +198,19 @@ export function ChartToolbar() {
             </div>
           </div>
 
-          <div className="hidden h-5 w-px shrink-0 bg-slate-800 2xl:block" />
+          <div className="hidden h-5 w-px shrink-0 bg-slate-800 xl:block" />
 
-          {/* Quick indicator toggles (overflow-safe on smaller screens) */}
-          <div className="hidden min-w-0 items-center gap-1 overflow-x-auto 2xl:flex">
-            <Layers className="mr-0.5 hidden h-3.5 w-3.5 text-slate-500 2xl:inline" />
-            {QUICK_INDICATORS.map((ind) => {
-              const active = activeIndicators.includes(ind.name);
-              return (
-                <button
-                  key={ind.name}
-                  type="button"
-                  onClick={() => toggleIndicator(ind)}
-                  data-testid={`ind-${ind.name}`}
-                  className={`rounded border px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition ${
-                    active
-                      ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-200'
-                      : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                  }`}
-                >
-                  {ind.label}
-                </button>
-              );
-            })}
-          </div>
+          <IndicatorMenu defaults={QUICK_INDICATORS} onCustom={() => setCustomIndModalOpen(true)} />
         </div>
 
         {/* Right actions */}
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setCustomIndModalOpen(true)}
-            data-testid="open-custom-indicators-btn"
-            title="管理 AI 生成的自定义技术指标（Web Worker 沙箱）"
-            className="flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-300 transition hover:border-indigo-500/60 hover:text-indigo-200"
-          >
-            <Code2 className="h-3.5 w-3.5 text-sky-400" />
-            <span className="hidden xl:inline">自定义指标</span>
-            {enabledCustomCount > 0 && (
-              <span className="rounded bg-sky-500/20 px-1 text-[10px] font-semibold text-sky-300">
-                {enabledCustomCount}
-              </span>
-            )}
-          </button>
 
           {backtestOverlayCount > 0 && (
             <button
               type="button"
               onClick={clearBacktest}
+              aria-label="清除回测"
               data-testid="clear-backtest-btn"
               title="仅清除策略回测买卖点标记与报告面板，保留用户手绘与 AI 画线"
               className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 px-2 py-1 text-xs font-medium text-emerald-200 transition hover:bg-emerald-950/70"
@@ -331,8 +226,9 @@ export function ChartToolbar() {
           <button
             type="button"
             onClick={() => setDsModalOpen(true)}
+            aria-label="数据源"
             data-testid="open-datasource-btn"
-            title="配置美股 / A 股 BYOD 数据源"
+            title="配置行情数据源"
             className="flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-300 transition hover:border-indigo-500/60 hover:text-indigo-200"
           >
             <Database className="h-3.5 w-3.5 text-indigo-400" />
@@ -343,6 +239,7 @@ export function ChartToolbar() {
             type="button"
             onClick={clearAi}
             disabled={aiOverlayCount === 0}
+            aria-label="清除 AI"
             data-testid="clear-ai-drawings"
             title="仅清除 AI 生成的画线与区间，保留手动覆盖物"
             className="flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-300 transition hover:border-amber-500/50 hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-40"

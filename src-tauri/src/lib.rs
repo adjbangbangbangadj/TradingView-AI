@@ -140,6 +140,8 @@ fn spawn_standalone_server(
         .env("PORT", port.to_string())
         .env("ENABLE_LOCAL_MCP", "true")
         .env("DESKTOP_HOST", "1")
+        // Always use the private interpreter, even when PATH points to another Python.
+        .env("MT5_PYTHON", standalone_dir.join("mt5-runtime").join("python.exe"))
         .env("DESKTOP_WATCHDOG_STDIN", "1")
         // Keep stdin piped: if Tauri ever crashes, the broken pipe triggers watchdog exit in desktop-entry.cjs
         .stdin(Stdio::piped())

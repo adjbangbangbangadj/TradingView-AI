@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { startCnAShareRelay } from './cnAShareRelay';
-import { startCommodityRelay } from './commodityRelay';
+import { subscribeCommodityChart } from './spotChartRelay';
+import { isLocalMt5Request } from '../adapters/mt5Adapter';
+import { startMt5Relay } from './mt5Relay';
 import { startCryptoRelay } from './cryptoRelay';
 import { startCustomBridgeRelay } from './customRelay';
 import { startIndexFuturesRelay } from './indexFuturesRelay';
@@ -13,6 +15,7 @@ const streamBodySchema = z.object({
   provider: z.enum(PROVIDERS),
   symbol: z.string().min(1).max(20),
   timeframe: z.enum(TIMEFRAMES),
+  lastBarTime: z.number().int().positive().optional(),
   feed: z.enum(['iex', 'sip']).optional(),
   customBaseUrl: z.string().max(500).optional(),
   customStreamUrl: z.string().max(500).optional(),
@@ -23,10 +26,11 @@ export type RelayStarter = (ctx: UpstreamRelayContext) => UpstreamRelayHandle;
 
 function defaultRelayStarter(ctx: UpstreamRelayContext): UpstreamRelayHandle {
   const { market, provider } = ctx.params;
+  if (market === 'mt5') return startMt5Relay(ctx);
   if (provider === 'custom_http') return startCustomBridgeRelay(ctx);
   if (market === 'crypto') return startCryptoRelay(ctx);
   if (market === 'us_stock') return startUsStockRelay(ctx);
-  if (market === 'commodity') return startCommodityRelay(ctx);
+  if (market === 'commodity') return subscribeCommodityChart(ctx);
   if (market === 'index_futures') return startIndexFuturesRelay(ctx);
   return startCnAShareRelay(ctx);
 }
@@ -55,6 +59,10 @@ export async function handleMarketStreamPost(
       },
       { status: 400 },
     );
+  }
+
+  if (parsed.data.market === 'mt5' && !isLocalMt5Request(req)) {
+    return Response.json({ error: 'MT5 仅支持本机访问' }, { status: 403 });
   }
 
   // Keys travel strictly in request headers (never in URL query params, never logged!)

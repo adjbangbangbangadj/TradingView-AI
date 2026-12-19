@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { redactSecret } from '@/lib/ai/providerConfig';
 import { MarketProviderError } from '@/lib/market/adapter';
+import { isLocalMt5Request } from '@/lib/market/adapters/mt5Adapter';
 import { resolveAdapter } from '@/lib/market/registry';
 import { MARKETS, PROVIDERS } from '@/lib/types';
 
@@ -40,6 +41,9 @@ export async function POST(req: Request) {
   const { market, provider, symbol, apiKey, apiSecret, feed, customBaseUrl } = parsed.data;
   const trimmedKey = apiKey?.trim() || undefined;
   const trimmedSecret = apiSecret?.trim() || undefined;
+  if (market === 'mt5' && !isLocalMt5Request(req)) {
+    return Response.json({ message: 'MT5 仅支持本机访问' }, { status: 403 });
+  }
   const adapter = resolveAdapter(market, provider);
   const started = Date.now();
 

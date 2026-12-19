@@ -1,4 +1,5 @@
 import { mapAShareSecid } from '../catalog';
+import { fetchEastmoneyPush2Json, openEastmoneyPush2Stream } from './eastmoneyPush2';
 import { getMarketSession } from './sessions';
 import type { UpstreamRelayContext, UpstreamRelayHandle } from './types';
 
@@ -10,6 +11,8 @@ const EM_HEADERS = {
 };
 
 const EM_UT = 'fa5fd1943c7b386f172d6893dbfba10b';
+const FALLBACK_POLL_INTERVAL_MS = 450;
+const SSE_RETRY_INTERVAL_MS = 8_000;
 
 export interface EastmoneyQuoteTick {
   price: number;
@@ -48,8 +51,9 @@ export function parseEastmoneyPushData(raw: unknown, fallbackDecimals = 2): East
 /**
  * Server-side A-Share real-time relay:
  * - Outside CN trading hours (Mon-Fri 09:15–11:30, 13:00–15:00 Asia/Shanghai): emits `market_closed` & pauses polling.
- * - During trading hours: relays Eastmoney live SSE (`push2.eastmoney.com/api/qt/stock/sse`),
- *   emitting `volumeMode: 'day_cumulative'`; on SSE drop/block, degrades to 2s single-quote snapshot polling.
+ * - During trading hours: relays Eastmoney live SSE through the healthy push2 mirror,
+ *   emitting `volumeMode: 'day_cumulative'`; on SSE drop/block, degrades to ~0.7s
+ *   single-quote snapshot polling (also mirror-aware) with Tencent fallback.
  */
 export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContext): UpstreamRelayHandle {
   const sym = params.symbol.trim();
@@ -68,6 +72,7 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
   let sessionTimer: ReturnType<typeof setInterval> | null = null;
   let lastPrice = 0;
   let lastDayVol: number | undefined;
+  let pollRunning = false;
 
   const stopSse = () => {
     sseAbort?.abort();
@@ -95,53 +100,61 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
   };
 
   const pollSnapshotOnce = async () => {
-    if (closed) return;
-    const url = `https://push2.eastmoney.com/api/qt/stock/get?fields=f43,f47,f59,f170&secid=${encodeURIComponent(secid)}&ut=${EM_UT}&invt=2`;
+    if (closed || pollRunning) return;
+    pollRunning = true;
     try {
-      const res = await fetch(url, {
-        headers: { ...EM_HEADERS, Connection: 'close' },
-        cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
-      });
-      if (res.ok && !closed) {
-        const q = parseEastmoneyPushData(await res.json());
-        if (q) {
-          emitQuote(q);
-          return;
-        }
-      }
-    } catch {
-      /* fall back to Tencent Finance snapshot below */
-    }
-    if (closed) return;
-    try {
-      const mapped = mapAShareSecid(sym);
-      const qqSym = `${mapped.exchange.toLowerCase()}${mapped.secid.split('.')[1]!}`;
-      const qqRes = await fetch(
-        `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=${encodeURIComponent(qqSym)},m15,,1`,
-        {
-          headers: { 'User-Agent': EM_HEADERS['User-Agent'] },
-          cache: 'no-store',
-          signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
-        },
-      );
-      if (!qqRes.ok || closed) return;
-      const body = (await qqRes.json()) as {
-        data?: Record<string, { qt?: Record<string, string[]> }>;
-      };
-      const qt = body.data?.[qqSym]?.qt?.[qqSym];
-      const price = qt?.[3] ? Number(qt[3]) : Number.NaN;
-      const dayVol = qt?.[6] ? Number(qt[6]) : undefined;
-      const pct = qt?.[32] ? Number(qt[32]) : undefined;
-      if (Number.isFinite(price) && price > 0) {
-        emitQuote({
-          price,
-          ...(dayVol !== undefined && Number.isFinite(dayVol) && dayVol >= 0 ? { dayVolume: dayVol } : {}),
-          ...(pct !== undefined && Number.isFinite(pct) ? { priceChangePercent: pct } : {}),
+      const path =
+        `/api/qt/stock/get?fields=f43,f47,f59,f170&secid=${encodeURIComponent(secid)}` +
+        `&ut=${EM_UT}&invt=2`;
+      try {
+        const result = await fetchEastmoneyPush2Json(path, {
+          signal,
+          headers: EM_HEADERS,
+          timeoutMs: 550,
+          totalTimeoutMs: 2200,
         });
+        if (result && !closed && pollTimer) {
+          const q = parseEastmoneyPushData(result.data);
+          if (q) {
+            emitQuote(q);
+            return;
+          }
+        }
+      } catch {
+        /* fall back to Tencent Finance snapshot below */
       }
-    } catch {
-      /* keep polling */
+      if (closed || signal.aborted) return;
+      try {
+        const mapped = mapAShareSecid(sym);
+        const qqSym = `${mapped.exchange.toLowerCase()}${mapped.secid.split('.')[1]!}`;
+        const qqRes = await fetch(
+          `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=${encodeURIComponent(qqSym)},m15,,1`,
+          {
+            headers: { 'User-Agent': EM_HEADERS['User-Agent'] },
+            cache: 'no-store',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+          },
+        );
+        if (!qqRes.ok || closed || !pollTimer) return;
+        const body = (await qqRes.json()) as {
+          data?: Record<string, { qt?: Record<string, string[]> }>;
+        };
+        const qt = body.data?.[qqSym]?.qt?.[qqSym];
+        const price = qt?.[3] ? Number(qt[3]) : Number.NaN;
+        const dayVol = qt?.[6] ? Number(qt[6]) : undefined;
+        const pct = qt?.[32] ? Number(qt[32]) : undefined;
+        if (Number.isFinite(price) && price > 0) {
+          emitQuote({
+            price,
+            ...(dayVol !== undefined && Number.isFinite(dayVol) && dayVol >= 0 ? { dayVolume: dayVol } : {}),
+            ...(pct !== undefined && Number.isFinite(pct) ? { priceChangePercent: pct } : {}),
+          });
+        }
+      } catch {
+        /* keep polling */
+      }
+    } finally {
+      pollRunning = false;
     }
   };
 
@@ -151,10 +164,10 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
       type: 'status',
       state: 'fallback_poll',
       provider: 'eastmoney',
-      message: 'A 股盘中 2s 快照',
+      message: 'A 股盘中约 0.45s 快照',
     });
     void pollSnapshotOnce();
-    pollTimer = setInterval(() => void pollSnapshotOnce(), 2000);
+    pollTimer = setInterval(() => void pollSnapshotOnce(), FALLBACK_POLL_INTERVAL_MS);
   };
 
   const connectEastmoneySse = async () => {
@@ -163,22 +176,35 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
     const ac = new AbortController();
     sseAbort = ac;
 
-    const url =
-      params.upstreamOverrideUrl ??
-      `https://push2.eastmoney.com/api/qt/stock/sse?fields=f43,f47,f59,f170&secid=${encodeURIComponent(secid)}&ut=${EM_UT}&invt=2`;
+    const path =
+      `/api/qt/stock/sse?fields=f43,f47,f59,f170&secid=${encodeURIComponent(secid)}` +
+      `&ut=${EM_UT}&invt=2`;
+    const streamSignal = AbortSignal.any([signal, ac.signal]);
 
     try {
-      const res = await fetch(url, {
-        headers: EM_HEADERS,
-        cache: 'no-store',
-        signal: AbortSignal.any([signal, ac.signal]),
-      });
-      if (!res.ok || !res.body) {
-        throw new Error(`Eastmoney SSE HTTP ${res.status}`);
+      let res: Response;
+      if (params.upstreamOverrideUrl) {
+        res = await fetch(params.upstreamOverrideUrl, {
+          headers: EM_HEADERS,
+          cache: 'no-store',
+          signal: streamSignal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`Eastmoney SSE HTTP ${res.status}`);
+        }
+      } else {
+        const opened = await openEastmoneyPush2Stream(path, {
+          signal: streamSignal,
+          headers: EM_HEADERS,
+          connectTimeoutMs: 2500,
+        });
+        if (!opened) throw new Error('Eastmoney SSE unreachable on all mirrors');
+        res = opened.res;
       }
       stopPolling();
       emit({ type: 'status', state: 'connected', provider: 'eastmoney_sse' });
 
+      if (!res.body) throw new Error('Eastmoney SSE response has no body');
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
@@ -216,7 +242,7 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
         }
       }
     } catch {
-      /* fall through to 2s snapshot fallback */
+      /* fall through to fast snapshot fallback */
     } finally {
       if (!closed && !ac.signal.aborted) {
         startFallbackPoll();
@@ -226,7 +252,7 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
           if (!closed && (getMarketSession('cn_a_share') === 'open' || params.upstreamOverrideUrl)) {
             void connectEastmoneySse();
           }
-        }, 15_000);
+        }, SSE_RETRY_INTERVAL_MS);
       }
     }
   };
@@ -249,6 +275,7 @@ export function startCnAShareRelay({ params, signal, emit }: UpstreamRelayContex
     }
 
     if (!sseAbort && !pollTimer) {
+      if (!params.upstreamOverrideUrl) startFallbackPoll();
       void connectEastmoneySse();
     }
   };

@@ -102,6 +102,7 @@ export const useDataSourceStore = create<DataSourceState>()(
       getSourceForMarket: (market) => {
         const s = get();
         if (market === 'crypto') return { provider: s.cryptoProvider };
+        if (market === 'mt5') return { provider: 'mt5' };
         if (market === 'commodity') return { provider: 'eastmoney_commodity' };
         if (market === 'index_futures') return { provider: 'eastmoney_futures' };
         if (market === 'us_stock') {
