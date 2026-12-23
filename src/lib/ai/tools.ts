@@ -9,6 +9,11 @@ const color = z
   .optional()
   .describe('Hex color like #22c55e (support) or #ef4444 (resistance)');
 
+const anchorPointSchema = z.object({
+  timestamp: z.number().positive().describe('Unix timestamp in milliseconds (or seconds from context CSV; auto-normalized to ms)'),
+  price: z.number().positive().describe('Exact anchor price from the chart context'),
+});
+
 export const drawHorizontalLineSchema = z.object({
   price: z.number().positive().describe('Exact price level taken from the chart context'),
   label: z.string().min(1).max(40).describe('Short label, e.g. "支撑 S1", "阻力 R1", "SL", "TP1"'),
@@ -21,6 +26,48 @@ export const drawPriceRangeSchema = z.object({
   endPrice: z.number().positive(),
   label: z.string().min(1).max(40),
   color,
+});
+
+export const drawFibRetracementSchema = z.object({
+  startTimestamp: z.number().positive().describe('Anchor P1 (ratio=1) unix timestamp (ms or seconds)'),
+  startPrice: z.number().positive().describe('Anchor P1 (ratio=1) exact swing price'),
+  endTimestamp: z.number().positive().describe('Anchor P2 (ratio=0) unix timestamp (ms or seconds)'),
+  endPrice: z.number().positive().describe('Anchor P2 (ratio=0) exact swing price'),
+  preset: z.enum(['classic', 'price_action', 'golden_zone']).optional(),
+  logMode: z.boolean().optional(),
+  reverse: z.boolean().optional(),
+  extendRight: z.boolean().optional(),
+  label: z.string().min(1).max(40).optional(),
+});
+
+export const drawFibExtensionSchema = z.object({
+  pointA: anchorPointSchema.describe('Impulse start anchor A'),
+  pointB: anchorPointSchema.describe('Impulse end anchor B'),
+  pointC: anchorPointSchema.describe('Pullback anchor C'),
+  logMode: z.boolean().optional(),
+  extendRight: z.boolean().optional(),
+  label: z.string().min(1).max(40).optional(),
+});
+
+export const drawFibChannelSchema = z.object({
+  pointA: anchorPointSchema.describe('Channel baseline start anchor A'),
+  pointB: anchorPointSchema.describe('Channel baseline end anchor B (timestamp must differ from A)'),
+  pointC: anchorPointSchema.describe('Parallel channel offset anchor C'),
+  preset: z.enum(['standard', 'equal']).optional(),
+  logMode: z.boolean().optional(),
+  extendLeft: z.boolean().optional(),
+  extendRight: z.boolean().optional(),
+  label: z.string().min(1).max(40).optional(),
+});
+
+export const drawPositionPlanSchema = z.object({
+  side: z.enum(['long', 'short']).describe('Trade direction: long (SL < entry < TP) or short (TP < entry < SL)'),
+  entryTimestamp: z.number().positive().describe('Entry anchor unix timestamp (ms or seconds)'),
+  entryPrice: z.number().positive().describe('Exact planned entry price'),
+  stopLoss: z.number().positive().describe('Exact stop-loss price (must obey side ordering)'),
+  takeProfit: z.number().positive().describe('Exact take-profit price (must obey side ordering)'),
+  endTimestamp: z.number().positive().optional().describe('Optional right edge timestamp of the box'),
+  label: z.string().min(1).max(40).optional(),
 });
 
 export const addIndicatorSchema = z.object({
@@ -82,6 +129,10 @@ export const runBacktestSchema = z.object({
 export const TOOL_SCHEMAS = {
   drawHorizontalLine: drawHorizontalLineSchema,
   drawPriceRange: drawPriceRangeSchema,
+  drawFibRetracement: drawFibRetracementSchema,
+  drawFibExtension: drawFibExtensionSchema,
+  drawFibChannel: drawFibChannelSchema,
+  drawPositionPlan: drawPositionPlanSchema,
   addIndicator: addIndicatorSchema,
   switchTimeframe: switchTimeframeSchema,
   clearAiDrawings: clearAiDrawingsSchema,
@@ -109,6 +160,29 @@ export const chartTools = {
   drawPriceRange: tool({
     description: 'Highlight a horizontal price zone (supply/demand or risk-reward zone) between two prices.',
     inputSchema: drawPriceRangeSchema,
+  }),
+  drawFibRetracement: tool({
+    description:
+      'Draw a professional 2-point Fibonacci retracement (proFibRetracement) between two swing anchors from the chart context. ' +
+      'Supports preset templates (classic, price_action, golden_zone), logMode, reverse, and extendRight. Mounted on ai_overlay and draggable by the user.',
+    inputSchema: drawFibRetracementSchema,
+  }),
+  drawFibExtension: tool({
+    description:
+      'Draw a 3-point trend-based Fibonacci extension (proFibExtension) using anchors pointA -> pointB -> pointC from the chart context.',
+    inputSchema: drawFibExtensionSchema,
+  }),
+  drawFibChannel: tool({
+    description:
+      'Draw a 3-point Fibonacci parallel channel (proFibChannel) where pointA -> pointB define baseline slope and pointC defines channel width. ' +
+      'Mounted on ai_overlay (unlocked & draggable).',
+    inputSchema: drawFibChannelSchema,
+  }),
+  drawPositionPlan: tool({
+    description:
+      'Draw a long or short risk-reward Position Plan box (positionPlan) with entry, stopLoss, and takeProfit. ' +
+      'Ordering is strictly validated: long requires stopLoss < entryPrice < takeProfit; short requires takeProfit < entryPrice < stopLoss.',
+    inputSchema: drawPositionPlanSchema,
   }),
   addIndicator: tool({
     description: 'Add or update a technical indicator on the chart (main pane: EMA/MA/BOLL, sub pane: RSI/MACD/VOL).',

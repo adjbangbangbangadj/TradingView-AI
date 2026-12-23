@@ -1,3 +1,5 @@
+import type { PositionSide } from './fibonacciMath';
+
 export type ToolReceipt =
   | { ok: true; overlayId?: string; message?: string; data?: Record<string, unknown> }
   | { ok: false; reason: string };
@@ -48,5 +50,46 @@ export function guardPrice(price: number, ref: PriceReference, maxDeviation = 0.
         'Use only prices present in the chart context.',
     };
   }
+  return null;
+}
+
+/**
+ * Anti-hallucination + logical ordering guard for `drawPositionPlan`.
+ * Long requires:  stopLoss < entryPrice < takeProfit
+ * Short requires: takeProfit < entryPrice < stopLoss
+ */
+export function guardPositionPlan(
+  plan: { side: PositionSide; entryPrice: number; stopLoss: number; takeProfit: number },
+  ref: PriceReference,
+  maxDeviation = 0.5,
+): ToolReceipt | null {
+  const priceErr =
+    guardPrice(plan.entryPrice, ref, maxDeviation) ??
+    guardPrice(plan.stopLoss, ref, maxDeviation) ??
+    guardPrice(plan.takeProfit, ref, maxDeviation);
+  if (priceErr) return priceErr;
+
+  if (plan.side === 'long') {
+    if (!(plan.stopLoss < plan.entryPrice && plan.entryPrice < plan.takeProfit)) {
+      return {
+        ok: false,
+        reason:
+          `Invalid LONG position plan ordering: must satisfy stopLoss < entryPrice < takeProfit ` +
+          `(got stopLoss=${plan.stopLoss}, entryPrice=${plan.entryPrice}, takeProfit=${plan.takeProfit}). ` +
+          'Fix the price levels and retry.',
+      };
+    }
+  } else {
+    if (!(plan.takeProfit < plan.entryPrice && plan.entryPrice < plan.stopLoss)) {
+      return {
+        ok: false,
+        reason:
+          `Invalid SHORT position plan ordering: must satisfy takeProfit < entryPrice < stopLoss ` +
+          `(got takeProfit=${plan.takeProfit}, entryPrice=${plan.entryPrice}, stopLoss=${plan.stopLoss}). ` +
+          'Fix the price levels and retry.',
+      };
+    }
+  }
+
   return null;
 }

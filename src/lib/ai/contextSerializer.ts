@@ -1,15 +1,23 @@
+import { formatDurationCompact } from '../chart/fibonacciMath';
 import { describeUserDrawing, type PersistedUserDrawing, type UserDrawingDescription } from '../chart/userDrawings';
+import { isDrawingVisibleOnTimeframe } from '../chart/visibility';
 import { ema, rsi, atr, recentSwings, type SwingPoint } from '../indicators';
 import type { Candle, MarketType, ProviderId, SymbolId, Timeframe } from '../types';
 
 export interface OverlaySummary {
   id: string;
-  kind: 'hline' | 'range';
+  kind: 'hline' | 'range' | 'fib' | 'fib_ext' | 'fib_channel' | 'position';
   source: 'ai' | 'user';
   label?: string;
   price?: number;
   startPrice?: number;
   endPrice?: number;
+  levels?: { level: string; price: number }[];
+  side?: 'long' | 'short';
+  entry?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  rrRatio?: number | null;
 }
 
 export interface ChartContext {
@@ -95,7 +103,9 @@ export function buildChartContext(
     },
     swings: recentSwings(candles, 3, 3),
     overlays: input.overlays,
-    userDrawings: (input.userDrawings ?? []).map((d) => describeUserDrawing(d, last)),
+    userDrawings: (input.userDrawings ?? [])
+      .filter((d) => isDrawingVisibleOnTimeframe(d.config?.visibility, input.timeframe))
+      .map((d) => describeUserDrawing(d, last, candles)),
     barCount: Math.min(candles.length, maxBars),
     ohlcvCsv: candlesToCsv(candles, maxBars),
   };
@@ -111,11 +121,22 @@ export function serializeContext(ctx: ChartContext): string {
     aiOverlays.length === 0
       ? 'none'
       : aiOverlays
-          .map((o) =>
-            o.kind === 'hline'
-              ? `[ai] hline ${p(o.price)} "${o.label ?? ''}"`
-              : `[ai] range ${p(o.startPrice)}-${p(o.endPrice)} "${o.label ?? ''}"`,
-          )
+          .map((o) => {
+            if (o.kind === 'hline') return `[ai] hline ${p(o.price)} "${o.label ?? ''}"`;
+            if (o.kind === 'range') return `[ai] range ${p(o.startPrice)}-${p(o.endPrice)} "${o.label ?? ''}"`;
+            if (o.kind === 'fib' || o.kind === 'fib_ext') {
+              const lvls = (o.levels ?? []).map((l) => `${l.level}=${p(l.price)}`).join(',');
+              return `[ai] ${o.kind}(${lvls}) "${o.label ?? ''}"`;
+            }
+            if (o.kind === 'fib_channel') {
+              return `[ai] fib_channel ${p(o.startPrice)}-${p(o.endPrice)} "${o.label ?? ''}"`;
+            }
+            if (o.kind === 'position') {
+              const rr = o.rrRatio !== null && o.rrRatio !== undefined ? `1:${o.rrRatio.toFixed(2)}` : 'NA';
+              return `[ai] ${o.side ?? 'long'} entry=${p(o.entry)} sl=${p(o.stopLoss)} tp=${p(o.takeProfit)} rr=${rr} "${o.label ?? ''}"`;
+            }
+            return `[ai] ${o.kind} "${o.label ?? ''}"`;
+          })
           .join('; ');
 
   const userDrawingLines =
@@ -133,8 +154,47 @@ export function serializeContext(ctx: ChartContext): string {
                 : '';
             extras.push(`${d.projection.slopeDirection}, 最新K线投影价=${p(d.projection.projectedPrice)}${rel}`);
           }
-          if (d.fibLevels) {
-            extras.push(`Fib(${d.fibLevels.map((f) => `${f.level}=${p(f.price)}`).join(', ')})`);
+          if (d.fibLevels && d.fibLevels.length > 0) {
+            const modeTag = d.fibMeta
+              ? `${d.fibMeta.logMode ? '对数' : '线性'}${d.fibMeta.reverse ? '/反转' : ''} `
+              : '';
+            const label = d.fibMeta?.kind === 'extension' ? 'FibExt' : 'Fib';
+            extras.push(`${modeTag}${label}(${d.fibLevels.map((f) => `${f.level}=${p(f.price)}`).join(', ')})`);
+          }
+          if (d.channelSummary) {
+            const ch = d.channelSummary;
+            const midStr = ch.mid !== null ? ` 中轨=${p(ch.mid)}` : '';
+            extras.push(`${ch.logMode ? '对数' : '线性'}通道=[${p(ch.low)}~${p(ch.high)}${midStr}]`);
+          }
+          if (d.timeZoneSummary) {
+            const tz = d.timeZoneSummary;
+            extras.push(
+              tz.nextFutureBars !== null
+                ? `时间窗=${tz.count}条, 下一窗距今+${tz.nextFutureBars}根K线`
+                : `时间窗=${tz.count}条`,
+            );
+          }
+          if (d.harmonicSummary) {
+            const h = d.harmonicSummary;
+            const dirText = h.direction === 'bullish' ? '看涨' : '看跌';
+            const pat = h.pattern ? `${dirText} ${h.pattern}` : `${dirText}未匹配`;
+            const ratioStr = h.ratios.map((r) => `${r.label}=${r.value.toFixed(3)}`).join(' ');
+            extras.push(`${pat} PRZ=${p(h.przPrice)} (${ratioStr})`);
+          }
+          if (d.positionPlan) {
+            const mp = d.positionPlan;
+            const sideText = mp.side === 'long' ? '多头' : '空头';
+            const stopPct = mp.riskPctMove !== null ? `-${mp.riskPctMove.toFixed(2)}%` : 'NA';
+            const targetPct = mp.rewardPctMove !== null ? `+${mp.rewardPctMove.toFixed(2)}%` : 'NA';
+            const rrText = mp.rrRatio !== null ? `1:${mp.rrRatio.toFixed(2)}` : 'NA';
+            const qtyText = mp.suggestedQty !== null ? ` 建议仓位=${fmt(mp.suggestedQty, 4)}` : '';
+            extras.push(
+              `${sideText} entry=${p(mp.entry)} SL=${p(mp.stopLoss)}(${stopPct}) TP=${p(mp.takeProfit)}(${targetPct}) R:R=${rrText}${qtyText} (资金=${mp.accountSize}/风险=${mp.riskPct}%)`,
+            );
+          }
+          if (d.measureStats) {
+            const pct = d.measureStats.priceDiffPct !== null ? `${d.measureStats.priceDiffPct >= 0 ? '+' : ''}${d.measureStats.priceDiffPct.toFixed(2)}%` : 'NA';
+            extras.push(`测量=${pct}, ${d.measureStats.barCount}根/${formatDurationCompact(d.measureStats.durationMs)}`);
           }
           if (d.rangeBounds) {
             extras.push(`区间=${p(d.rangeBounds.low)}-${p(d.rangeBounds.high)} (幅度 ${d.rangeBounds.spanPct}%)`);

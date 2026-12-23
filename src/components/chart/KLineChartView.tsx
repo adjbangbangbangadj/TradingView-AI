@@ -1,5 +1,7 @@
 'use client';
 
+import { AlertToastStack } from './AlertToastStack';
+import { DrawingStyleBar } from './DrawingStyleBar';
 import { usePriceStudies } from './usePriceStudies';
 
 import { useEffect, useRef } from 'react';
@@ -16,18 +18,29 @@ import {
 import { useChartController } from './ChartControllerProvider';
 import { createChartController, INDICATOR_NAMES, type IndicatorName } from '@/lib/chart/controller';
 import { registerCustomChartIndicator } from '@/lib/chart/customIndicatorCache';
+import { evaluateDrawingAlerts, playAlertChime } from '@/lib/chart/alertEngine';
 import {
   AI_GROUP_ID,
   BACKTEST_GROUP_ID,
   registerAiOverlays,
   USER_GROUP_ID,
 } from '@/lib/chart/overlays';
-import { loadUserDrawings, saveUserDrawings } from '@/lib/chart/userDrawings';
+import {
+  loadUserDrawings,
+  patchUserDrawingById,
+  removeUserDrawingById,
+  saveUserDrawings,
+  upsertUserDrawing,
+  type PersistedUserDrawing,
+} from '@/lib/chart/userDrawings';
+import { findClosestVisibleTimeframe } from '@/lib/chart/visibility';
 import { getPrecisionForInstrument, isTimeframeSupported } from '@/lib/market/catalog';
 import { fetchMarketKlines, fetchMarketTicker } from '@/lib/market/client';
+import { EarlyTickBuffer } from '@/lib/market/earlyTickBuffer';
 import { LiveCandleAggregator } from '@/lib/market/liveAggregator';
 import { MarketSseClient } from '@/lib/market/sseClient';
 import { refreshMountedCustomIndicator } from '@/lib/sandbox/runner';
+import { useAlertStore, type AlertLogEntry } from '@/lib/store/alertStore';
 import { useBacktestStore } from '@/lib/store/backtestStore';
 import { useChartStore } from '@/lib/store/chartStore';
 import { useCustomIndicatorStore } from '@/lib/store/customIndicatorStore';
@@ -52,9 +65,10 @@ const PERIOD_MAP: Record<Timeframe, Period> = {
   '1d': { type: 'day', span: 1 },
 };
 
-// Keep the React price readout responsive for sub-second feeds without making
-// every single trade tick re-render the surrounding UI.
-const STORE_SYNC_INTERVAL_MS = 16;
+// Decouple React sidebar updates (~120ms) and Worker custom indicators (900ms)
+// from rAF-coalesced (~16ms) KLineChart canvas updates.
+const STORE_SYNC_INTERVAL_MS = 120;
+const CUSTOM_INDICATOR_THROTTLE_MS = 900;
 
 function periodToTimeframe(p: Period): Timeframe {
   if (p.type === 'minute') {
@@ -132,7 +146,13 @@ const DARK_CHART_STYLES: DeepPartial<Styles> = {
   },
 };
 
-export function KLineChartView() {
+export function KLineChartView({
+  onEvaluatePlan,
+  jumpRequest,
+}: {
+  onEvaluatePlan?: (prompt: string) => void;
+  jumpRequest?: { nonce: number; entry: AlertLogEntry | null };
+}) {
   const attachStudies = usePriceStudies();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
@@ -146,6 +166,20 @@ export function KLineChartView() {
   const mountedRef = useRef(true);
   const loadedKeyRef = useRef<string>('');
   const restoredSymbolRef = useRef<string>('');
+  const prevLivePriceRef = useRef<number | null>(null);
+  const pendingJumpIdRef = useRef<string | null>(null);
+  const activeAlertDrawingsRef = useRef<PersistedUserDrawing[]>([]);
+  const alertCandlesRef = useRef<Candle[]>([]);
+  const earlyTickBufferRef = useRef<EarlyTickBuffer>(new EarlyTickBuffer(200));
+  const streamSessionKeyRef = useRef<string>('');
+  const historyReadyRef = useRef<boolean>(false);
+  const canvasCallbackRef = useRef<((bar: KLineData) => void) | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingCanvasBarRef = useRef<Candle | null>(null);
+  const lastTickArrivalAtRef = useRef<number>(0);
+  const frameIntervalMsRef = useRef<number | null>(null);
+  const streamRttMsRef = useRef<number | null>(null);
+  const streamReusedRef = useRef<boolean>(false);
   const controllerRef = useRef<ReturnType<typeof createChartController> | null>(null);
   const loadSeqRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -213,7 +247,7 @@ export function KLineChartView() {
       }
       const now = Date.now();
       const elapsed = now - customIndLastRunRef.current;
-      if (elapsed >= 1000) {
+      if (elapsed >= CUSTOM_INDICATOR_THROTTLE_MS) {
         if (customIndTimerRef.current) {
           clearTimeout(customIndTimerRef.current);
           customIndTimerRef.current = null;
@@ -225,7 +259,7 @@ export function KLineChartView() {
           customIndTimerRef.current = null;
           customIndLastRunRef.current = Date.now();
           void runEnabledCustomIndicators();
-        }, 1000 - elapsed);
+        }, CUSTOM_INDICATOR_THROTTLE_MS - elapsed);
       }
     };
 
@@ -244,8 +278,40 @@ export function KLineChartView() {
       if (useMarketStore.getState().spotMid !== null) useMarketStore.setState({ spotMid: null });
     };
 
+    const refreshAlertCache = (allDrawings: readonly PersistedUserDrawing[]) => {
+      const enabled = allDrawings.filter((d) => d.config?.alert?.enabled);
+      activeAlertDrawingsRef.current = enabled;
+      useAlertStore.getState().setActiveAlertCount(enabled.length);
+    };
+
+    const scheduleCanvasBar = (bar: Candle) => {
+      pendingCanvasBarRef.current = bar;
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        const latest = pendingCanvasBarRef.current;
+        pendingCanvasBarRef.current = null;
+        if (latest && canvasCallbackRef.current) {
+          canvasCallbackRef.current(toKLineData(latest));
+        }
+      });
+    };
+
     const stopRealtime = () => {
       clearReference();
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      pendingCanvasBarRef.current = null;
+      canvasCallbackRef.current = null;
+      streamSessionKeyRef.current = '';
+      historyReadyRef.current = false;
+      earlyTickBufferRef.current.reset();
+      lastTickArrivalAtRef.current = 0;
+      frameIntervalMsRef.current = null;
+      streamRttMsRef.current = null;
+      streamReusedRef.current = false;
       if (storeFlushTimerRef.current) {
         clearTimeout(storeFlushTimerRef.current);
         storeFlushTimerRef.current = null;
@@ -259,6 +325,222 @@ export function KLineChartView() {
         sseClientRef.current = null;
       }
       aggregatorRef.current = null;
+    };
+
+    const startStreamSession = (
+      mkt: ReturnType<typeof useMarketStore.getState>['market'],
+      sym: string,
+      tf: Timeframe,
+      src: ReturnType<ReturnType<typeof useDataSourceStore.getState>['getSourceForMarket']>,
+      seed: Candle | null,
+      forceRestart = false,
+    ) => {
+      const sessionKey = `${mkt}:${sym}:${tf}:${useDataSourceStore.getState().configVersion}`;
+      if (!forceRestart && sseClientRef.current && streamSessionKeyRef.current === sessionKey) {
+        return;
+      }
+      stopRealtime();
+      streamSessionKeyRef.current = sessionKey;
+      historyReadyRef.current = seed !== null;
+
+      const aggregator = new LiveCandleAggregator({
+        market: mkt,
+        timeframe: tf,
+        seedCandle: seed,
+      });
+      aggregatorRef.current = aggregator;
+
+      const syncInterval = mkt === 'crypto' ? STORE_SYNC_INTERVAL_MS : 0;
+      const isActive = (): boolean => {
+        const state = useMarketStore.getState();
+        return (
+          mountedRef.current &&
+          sseClientRef.current === client &&
+          state.symbol === sym &&
+          state.market === mkt &&
+          state.timeframe === tf
+        );
+      };
+      let lastStoreSyncAt = 0;
+      let lastSyncedBarTs = seed?.timestamp ?? 0;
+      let pendingCandle: Candle | null = null;
+      let pendingPct: number | undefined;
+
+      const flushStoreSync = () => {
+        if (storeFlushTimerRef.current) {
+          clearTimeout(storeFlushTimerRef.current);
+          storeFlushTimerRef.current = null;
+        }
+        if (!isActive() || !pendingCandle) return;
+        lastStoreSyncAt = Date.now();
+        lastSyncedBarTs = pendingCandle.timestamp;
+        useMarketStore.setState({
+          lastPrice: pendingCandle.close,
+          liveCandle: pendingCandle,
+          ...(pendingPct !== undefined ? { priceChange24hPct: pendingPct } : {}),
+          ...(streamRttMsRef.current !== null ? { streamRttMs: streamRttMsRef.current } : {}),
+          streamReused: streamReusedRef.current,
+          ...(frameIntervalMsRef.current !== null ? { frameIntervalMs: frameIntervalMsRef.current } : {}),
+        });
+        pendingCandle = null;
+        pendingPct = undefined;
+      };
+
+      const client = new MarketSseClient({
+        params: {
+          market: mkt,
+          provider: src.provider,
+          symbol: sym,
+          timeframe: tf,
+          ...(mkt === 'mt5' && seed ? { lastBarTime: seed.timestamp } : {}),
+          apiKey: src.apiKey,
+          apiSecret: src.apiSecret,
+          realtimeApiKey: src.realtimeApiKey,
+          feed: src.feed,
+          customBaseUrl: src.customBaseUrl,
+          customStreamUrl: src.customStreamUrl,
+        },
+        onConnectionState: (state) => {
+          if (!isActive()) return;
+          if (state === 'connecting') useMarketStore.getState().setConnStatus('connecting');
+          else if (state === 'reconnecting') useMarketStore.getState().setConnStatus('reconnecting');
+          else if (state === 'offline') useMarketStore.getState().setConnStatus('offline');
+        },
+        onEvent: (event) => {
+          if (!isActive()) return;
+          if (event.type === 'tick' && (event.market !== mkt || event.symbol !== sym)) return;
+          if (event.type === 'spot_reference') {
+            if (mkt !== 'commodity' || event.symbol !== sym) return;
+            clearTimeout(referenceTimer);
+            useMarketStore.setState({ spotMid: event.price });
+            referenceTimer = setTimeout(clearReference, 3000);
+            return;
+          }
+          if (event.type === 'status') {
+            if (typeof event.rttMs === 'number' && Number.isFinite(event.rttMs)) {
+              streamRttMsRef.current = event.rttMs;
+            }
+            if (typeof event.reused === 'boolean') {
+              streamReusedRef.current = event.reused;
+            }
+            const mapped =
+              event.state === 'connected'
+                ? 'live'
+                : event.state === 'market_closed'
+                  ? 'market_closed'
+                  : event.state === 'fallback_poll'
+                    ? 'polling'
+                    : 'reconnecting';
+            const state = useMarketStore.getState();
+            if (state.connStatus === 'market_closed' && mapped === 'live' && previousClose !== undefined) {
+              chart.resetData();
+              return;
+            }
+            useMarketStore.setState({
+              connStatus: mapped,
+              streamProvider: event.provider,
+              streamMessage: event.message ?? null,
+              ...(streamRttMsRef.current !== null ? { streamRttMs: streamRttMsRef.current } : {}),
+              streamReused: streamReusedRef.current,
+            });
+            return;
+          }
+          if (event.type === 'tick') {
+            const arrivalNow = performance.now();
+            if (lastTickArrivalAtRef.current > 0) {
+              const delta = arrivalNow - lastTickArrivalAtRef.current;
+              if (delta > 0 && delta < 30_000) {
+                frameIntervalMsRef.current =
+                  frameIntervalMsRef.current === null
+                    ? delta
+                    : frameIntervalMsRef.current * 0.7 + delta * 0.3;
+              }
+            }
+            lastTickArrivalAtRef.current = arrivalNow;
+            if (typeof event.rttMs === 'number' && Number.isFinite(event.rttMs)) {
+              streamRttMsRef.current = event.rttMs;
+            }
+
+            // During parallel boot, buffer early ticks until historical klines arrive
+            if (!historyReadyRef.current) {
+              earlyTickBufferRef.current.push(event);
+              return;
+            }
+
+            if (!aggregator.getCurrentCandle()) {
+              const latest = alertCandlesRef.current.at(-1);
+              if (latest) aggregator.reset(latest);
+            }
+            const updated = aggregator.applyTick(event);
+            if (!updated) return;
+
+            // Incremental trailing-bar update for alert cache (ZERO 500-bar .map()!)
+            const cachedBars = alertCandlesRef.current;
+            if (cachedBars.length > 0) {
+              const tail = cachedBars[cachedBars.length - 1]!;
+              if (tail.timestamp === updated.timestamp) {
+                cachedBars[cachedBars.length - 1] = updated;
+              } else if (updated.timestamp > tail.timestamp) {
+                cachedBars.push(updated);
+                if (cachedBars.length > 600) cachedBars.shift();
+              }
+            } else {
+              cachedBars.push(updated);
+            }
+
+            // rAF-coalesced (~16ms) zero-flicker canvas bar update!
+            scheduleCanvasBar(updated);
+
+            // Hot-path alert evaluation using IN-MEMORY cached drawings (ZERO localStorage / JSON.parse!)
+            const prevLive = prevLivePriceRef.current;
+            prevLivePriceRef.current = updated.close;
+            const alertDrawings = activeAlertDrawingsRef.current;
+            if (alertDrawings.length > 0 && prevLive !== null && prevLive !== updated.close) {
+              const hits = evaluateDrawingAlerts({
+                drawings: alertDrawings,
+                prevPrice: prevLive,
+                currPrice: updated.close,
+                currentBarTs: updated.timestamp,
+                currentBarIndex: Math.max(0, cachedBars.length - 1),
+                candles: cachedBars,
+              });
+              if (hits.length > 0) {
+                let playedSound = false;
+                for (const hit of hits) {
+                  patchUserDrawingById(mkt, sym, hit.drawingId, {
+                    alertPatch: hit.alertPatch,
+                  });
+                  useAlertStore.getState().pushTriggered(hit, mkt, sym);
+                  if (hit.soundEnabled && !playedSound) {
+                    playedSound = true;
+                    playAlertChime();
+                  }
+                }
+                refreshAlertCache(loadUserDrawings(mkt, sym));
+              }
+            }
+
+            // Decoupled Worker recomputation (~900ms throttle) for enabled custom indicators ONLY.
+            scheduleCustomIndicatorRefresh(false);
+
+            pendingCandle = updated;
+            pendingPct = event.priceChangePercent ?? changeFromClose(updated.close) ?? pendingPct;
+            const now = Date.now();
+            const elapsed = now - lastStoreSyncAt;
+            const rolled = updated.timestamp !== lastSyncedBarTs;
+            if (rolled || elapsed >= syncInterval) {
+              flushStoreSync();
+            } else if (!storeFlushTimerRef.current) {
+              storeFlushTimerRef.current = setTimeout(
+                flushStoreSync,
+                syncInterval - elapsed,
+              );
+            }
+          }
+        },
+      });
+      sseClientRef.current = client;
+      client.connect();
     };
 
     chart.setDataLoader({
@@ -312,11 +594,32 @@ export function KLineChartView() {
               }
               if (ticker.displayName) state.setDisplayName(ticker.displayName);
             });
+            // Launch SSE stream IN PARALLEL with historical klines (non-MT5) so we never wait serially!
+            if (mkt !== 'mt5') {
+              startStreamSession(mkt, sym, tf, src, null, true);
+            }
             // Cover a full VWAP session plus the previous boundary, even on 24h symbols.
             const limit = mkt === 'mt5' && tf === '1m' ? 1500 : mkt === 'mt5' && tf === '2m' ? 750 : 500;
             const candles = await fetchMarketKlines({ ...request, timeframe: tf, limit });
             if (isStale()) return;
-            const last = candles.at(-1);
+
+            const mergedCandles = [...candles];
+            let last = mergedCandles.at(-1);
+            if (aggregatorRef.current && last) {
+              aggregatorRef.current.reset(last);
+              const flushed = earlyTickBufferRef.current.flushInto(aggregatorRef.current);
+              if (flushed) {
+                if (flushed.timestamp === last.timestamp) {
+                  mergedCandles[mergedCandles.length - 1] = flushed;
+                } else if (flushed.timestamp > last.timestamp) {
+                  mergedCandles.push(flushed);
+                }
+                last = flushed;
+              }
+            }
+            alertCandlesRef.current = mergedCandles;
+            historyReadyRef.current = true;
+
             if (last) {
               const pct = changeFromClose(last.close);
               useMarketStore.setState({
@@ -324,22 +627,26 @@ export function KLineChartView() {
                 ...(pct !== undefined ? { priceChange24hPct: pct } : {}),
               });
             }
-            callback(candles.map(toKLineData), {
+            callback(mergedCandles.map(toKLineData), {
               backward: false,
               forward: mkt === 'crypto' ? candles.length >= 500 : false,
             });
-            // Keep aggregator seeded with latest loaded bar
-            if (aggregatorRef.current && last) {
-              aggregatorRef.current.reset(last);
-            }
 
-            // Restore persisted user drawings once candles for this market:symbol are loaded
-            const symKey = `${mkt}:${sym}`;
+            // Restore persisted user drawings filtered by active timeframe visibility
+            const symKey = `${mkt}:${sym}:${tf}`;
             if (restoredSymbolRef.current !== symKey && controllerRef.current) {
               restoredSymbolRef.current = symKey;
               const saved = loadUserDrawings(mkt, sym);
-              controllerRef.current.restoreUserDrawings(saved);
+              controllerRef.current.restoreUserDrawings(saved, tf);
+              refreshAlertCache(saved);
+              if (pendingJumpIdRef.current) {
+                const jid = pendingJumpIdRef.current;
+                pendingJumpIdRef.current = null;
+                setTimeout(() => controllerRef.current?.selectOverlayById(jid), 60);
+              }
             }
+            // Reset live-alert baseline on history load so stale levels never false-fire
+            prevLivePriceRef.current = null;
             // Recompute & mount any enabled custom indicators inside Web Worker
             scheduleCustomIndicatorRefresh(true);
             resolveWaiters();
@@ -368,11 +675,11 @@ export function KLineChartView() {
         }
       },
       subscribeBar: ({ period, callback }) => {
-        stopRealtime();
         const { market: mkt, symbol: sym } = useMarketStore.getState();
         const tf = periodToTimeframe(period);
         if (!isTimeframeSupported(mkt, tf)) return;
         const src = useDataSourceStore.getState().getSourceForMarket(mkt);
+        canvasCallbackRef.current = callback;
 
         const lastBar = chart.getDataList().at(-1);
         const seed: Candle | null = lastBar
@@ -386,132 +693,8 @@ export function KLineChartView() {
             }
           : null;
 
-        const aggregator = new LiveCandleAggregator({
-          market: mkt,
-          timeframe: tf,
-          seedCandle: seed,
-        });
-        aggregatorRef.current = aggregator;
-
-        // Snapshot feeds update the price and canvas together. Bound React work on bursts of trades.
-        const syncInterval = mkt === 'crypto' ? STORE_SYNC_INTERVAL_MS : 0;
-        const isActive = (): boolean => {
-          const state = useMarketStore.getState();
-          return mountedRef.current && sseClientRef.current === client &&
-            state.symbol === sym && state.market === mkt && state.timeframe === tf;
-        };
-        let lastStoreSyncAt = 0;
-        let lastSyncedBarTs = seed?.timestamp ?? 0;
-        let pendingCandle: Candle | null = null;
-        let pendingPct: number | undefined;
-
-        const flushStoreSync = () => {
-          if (storeFlushTimerRef.current) {
-            clearTimeout(storeFlushTimerRef.current);
-            storeFlushTimerRef.current = null;
-          }
-          if (!isActive() || !pendingCandle) return;
-          lastStoreSyncAt = Date.now();
-          lastSyncedBarTs = pendingCandle.timestamp;
-          useMarketStore.setState({
-            lastPrice: pendingCandle.close,
-            liveCandle: pendingCandle,
-            ...(pendingPct !== undefined ? { priceChange24hPct: pendingPct } : {}),
-          });
-          pendingCandle = null;
-          pendingPct = undefined;
-        };
-
-        const client = new MarketSseClient({
-          params: {
-            market: mkt,
-            provider: src.provider,
-            symbol: sym,
-            timeframe: tf,
-            ...(mkt === 'mt5' && seed ? { lastBarTime: seed.timestamp } : {}),
-            apiKey: src.apiKey,
-            apiSecret: src.apiSecret,
-            realtimeApiKey: src.realtimeApiKey,
-            feed: src.feed,
-            customBaseUrl: src.customBaseUrl,
-            customStreamUrl: src.customStreamUrl,
-          },
-          onConnectionState: (state) => {
-            if (!isActive()) return;
-            if (state === 'connecting') useMarketStore.getState().setConnStatus('connecting');
-            else if (state === 'reconnecting') useMarketStore.getState().setConnStatus('reconnecting');
-            else if (state === 'offline') useMarketStore.getState().setConnStatus('offline');
-          },
-          onEvent: (event) => {
-            if (!isActive()) return;
-            if (event.type === 'tick' && (event.market !== mkt || event.symbol !== sym)) return;
-            if (event.type === 'spot_reference') {
-              if (mkt !== 'commodity' || event.symbol !== sym) return;
-              clearTimeout(referenceTimer);
-              useMarketStore.setState({ spotMid: event.price });
-              referenceTimer = setTimeout(clearReference, 3000);
-              return;
-            }
-            if (event.type === 'status') {
-              const mapped =
-                event.state === 'connected'
-                  ? 'live'
-                  : event.state === 'market_closed'
-                    ? 'market_closed'
-                    : event.state === 'fallback_poll'
-                      ? 'polling'
-                      : 'reconnecting';
-              const state = useMarketStore.getState();
-              if (state.connStatus === 'market_closed' && mapped === 'live' && previousClose !== undefined) {
-                // Reload the previous trading day's close and any missing bars after settlement.
-                chart.resetData();
-                return;
-              }
-              state.setConnStatus(mapped, event.provider, event.message ?? null);
-              return;
-            }
-            if (event.type === 'tick') {
-              if (!aggregator.getCurrentCandle()) {
-                const latest = chart.getDataList().at(-1);
-                if (latest) {
-                  aggregator.reset({
-                    timestamp: latest.timestamp,
-                    open: latest.open,
-                    high: latest.high,
-                    low: latest.low,
-                    close: latest.close,
-                    volume: latest.volume ?? 0,
-                  });
-                }
-              }
-              const updated = aggregator.applyTick(event);
-              if (!updated) return;
-
-              // Immediate zero-flicker canvas bar update (never resets zoom or overlays!)
-              callback(toKLineData(updated));
-
-              // Throttled (~1000ms leading + trailing) Worker recomputation for enabled custom indicators ONLY.
-              // Backtests NEVER re-run on live ticks.
-              scheduleCustomIndicatorRefresh(false);
-
-              pendingCandle = updated;
-              pendingPct = event.priceChangePercent ?? changeFromClose(updated.close) ?? pendingPct;
-              const now = Date.now();
-              const elapsed = now - lastStoreSyncAt;
-              const rolled = updated.timestamp !== lastSyncedBarTs;
-              if (rolled || elapsed >= syncInterval) {
-                flushStoreSync();
-              } else if (!storeFlushTimerRef.current) {
-                storeFlushTimerRef.current = setTimeout(
-                  flushStoreSync,
-                  syncInterval - elapsed,
-                );
-              }
-            }
-          },
-        });
-        sseClientRef.current = client;
-        client.connect();
+        // Reuse the parallel SSE session started in getBars (or start one now for MT5 / reconnect)
+        startStreamSession(mkt, sym, tf, src, seed, mkt === 'mt5');
       },
       unsubscribeBar: () => {
         stopRealtime();
@@ -538,12 +721,23 @@ export function KLineChartView() {
         const st = useMarketStore.getState();
         return { market: st.market, symbol: st.symbol, timeframe: st.timeframe };
       },
-      onUserDrawingsChange: (drawings) => {
+      onUserDrawingUpsert: (drawing) => {
         const st = useMarketStore.getState();
-        saveUserDrawings(st.market, st.symbol, drawings);
+        const nextAll = upsertUserDrawing(st.market, st.symbol, drawing);
+        refreshAlertCache(nextAll);
       },
-      onSelectionChange: (id) => {
-        useChartStore.getState().setSelectedUserOverlayId(id);
+      onUserDrawingRemove: (id) => {
+        const st = useMarketStore.getState();
+        const nextAll = removeUserDrawingById(st.market, st.symbol, id);
+        refreshAlertCache(nextAll);
+      },
+      onUserDrawingsClearAll: () => {
+        const st = useMarketStore.getState();
+        saveUserDrawings(st.market, st.symbol, []);
+        refreshAlertCache([]);
+      },
+      onSelectionChange: (_id, snapshot) => {
+        useChartStore.getState().setSelectedOverlay(snapshot);
       },
       onDrawingFinished: () => {
         useChartStore.getState().setActiveDrawingTool('pointer');
@@ -552,6 +746,10 @@ export function KLineChartView() {
       onChange: syncUi,
     });
     controllerRef.current = controller;
+
+    // Hydrate persisted 3-state OHLC magnet mode onto the chart controller
+    const savedMagnet = useChartStore.getState().hydrateMagnetMode();
+    controller.setMagnetMode(savedMagnet);
 
     registerController(controller);
     useChartStore.getState().setReady(true);
@@ -619,11 +817,14 @@ export function KLineChartView() {
     loadedKeyRef.current = nextKey;
 
     // Clear AI drawings and backtest overlays/results on any market / symbol / timeframe switch;
-    // Clear previous symbol's user overlays ONLY when switching market/symbol (keep across timeframe switch!).
+    // Clear previous symbol's user overlays ONLY when switching market/symbol (keep hidden drawings in store on timeframe switch!).
+    prevLivePriceRef.current = null;
     if (prevTicker !== nextTicker) {
+      activeAlertDrawingsRef.current = [];
+      alertCandlesRef.current = [];
       controllerRef.current?.cancelPendingDrawing();
       useChartStore.getState().setActiveDrawingTool('pointer');
-      useChartStore.getState().setSelectedUserOverlayId(null);
+      useChartStore.getState().setSelectedOverlay(null);
       restoredSymbolRef.current = '';
       chart.removeOverlay({ groupId: AI_GROUP_ID });
       chart.removeOverlay({ groupId: USER_GROUP_ID });
@@ -637,6 +838,7 @@ export function KLineChartView() {
         0,
       );
     } else if (prevTf !== timeframe) {
+      restoredSymbolRef.current = '';
       chart.removeOverlay({ groupId: AI_GROUP_ID });
       chart.removeOverlay({ groupId: BACKTEST_GROUP_ID });
       useBacktestStore.getState().clearResult();
@@ -672,9 +874,43 @@ export function KLineChartView() {
     return () => clearTimeout(timer);
   }, [market, symbol, configVersion]);
 
+  const jumpToAlertDrawing = (entry: AlertLogEntry) => {
+    const st = useMarketStore.getState();
+    const targetList = loadUserDrawings(entry.market, entry.symbol);
+    const drawing = targetList.find((d) => d.id === entry.drawingId);
+    if (!drawing) return;
+    const targetTf = findClosestVisibleTimeframe(drawing.config?.visibility, st.timeframe);
+    if (st.market !== entry.market || st.symbol !== entry.symbol) {
+      pendingJumpIdRef.current = drawing.id;
+      st.setMarket(entry.market, entry.symbol);
+      if (targetTf && targetTf !== st.timeframe) st.setTimeframe(targetTf);
+      return;
+    }
+    if (targetTf && targetTf !== st.timeframe) {
+      pendingJumpIdRef.current = drawing.id;
+      st.setTimeframe(targetTf);
+      return;
+    }
+    controllerRef.current?.selectOverlayById(drawing.id);
+  };
+
+  useEffect(() => {
+    if (jumpRequest && jumpRequest.nonce > 0 && jumpRequest.entry) {
+      jumpToAlertDrawing(jumpRequest.entry);
+    }
+  }, [jumpRequest]);
+
   return (
     <div className="relative h-full w-full bg-[#0d1117]">
       <div ref={containerRef} className="h-full w-full" data-testid="kline-chart-container" />
+      <DrawingStyleBar
+        onEvaluatePlan={onEvaluatePlan}
+        offsetTopClass={errorMessage ? 'top-14' : 'top-2'}
+      />
+      <AlertToastStack
+        onJump={jumpToAlertDrawing}
+        onDiagnose={(prompt) => onEvaluatePlan?.(prompt)}
+      />
       {errorMessage && (
         <div
           data-testid="chart-error-banner"

@@ -3,13 +3,15 @@
 import { IndicatorMenu } from './IndicatorMenu';
 
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Database, Eraser, FlaskConical, Search, TrendingUp } from 'lucide-react';
+import { Bell, ChevronDown, Database, Eraser, FlaskConical, Search, Sparkles, TrendingUp } from 'lucide-react';
+import { buildAlertDiagnosisPrompt } from './AlertToastStack';
 import { useChartController } from './ChartControllerProvider';
 import { ConnectionIndicator } from './ConnectionIndicator';
 import { CustomIndicatorModal } from './CustomIndicatorModal';
 import { DataSourceModal } from './DataSourceModal';
 import type { IndicatorName } from '@/lib/chart/controller';
 import { isTimeframeSupported } from '@/lib/market/catalog';
+import { useAlertStore, type AlertLogEntry } from '@/lib/store/alertStore';
 import { useBacktestStore } from '@/lib/store/backtestStore';
 import { useChartStore } from '@/lib/store/chartStore';
 import { useMarketStore } from '@/lib/store/marketStore';
@@ -49,7 +51,15 @@ function LivePrice() {
   );
 }
 
-export function ChartToolbar({ onSearch }: { onSearch: () => void }) {
+export function ChartToolbar({
+  onSearch,
+  onJumpToAlert,
+  onDiagnoseAlert,
+}: {
+  onSearch: () => void;
+  onJumpToAlert?: (entry: AlertLogEntry) => void;
+  onDiagnoseAlert?: (prompt: string) => void;
+}) {
   const market = useMarketStore((s) => s.market);
   const symbol = useMarketStore((s) => s.symbol);
   const item = instrument(market, symbol);
@@ -57,28 +67,44 @@ export function ChartToolbar({ onSearch }: { onSearch: () => void }) {
   const connStatus = useMarketStore((s) => s.connStatus);
   const streamProvider = useMarketStore((s) => s.streamProvider);
   const streamMessage = useMarketStore((s) => s.streamMessage);
+  const streamRttMs = useMarketStore((s) => s.streamRttMs);
+  const streamReused = useMarketStore((s) => s.streamReused);
+  const frameIntervalMs = useMarketStore((s) => s.frameIntervalMs);
   const setTimeframe = useMarketStore((s) => s.setTimeframe);
 
   const aiOverlayCount = useChartStore((s) => s.aiOverlayCount);
   const backtestOverlayCount = useChartStore((s) => s.backtestOverlayCount);
   const clearBacktestResult = useBacktestStore((s) => s.clearResult);
+  const activeAlertCount = useAlertStore((s) => s.activeAlertCount);
+  const alertHistory = useAlertStore((s) => s.history);
+  const clearAlertHistory = useAlertStore((s) => s.clearHistory);
+  const hydrateAlerts = useAlertStore((s) => s.hydrate);
   const { getController } = useChartController();
 
   const [dsModalOpen, setDsModalOpen] = useState(false);
   const [customIndModalOpen, setCustomIndModalOpen] = useState(false);
   const [tfMenuOpen, setTfMenuOpen] = useState(false);
+  const [alertMenuOpen, setAlertMenuOpen] = useState(false);
   const tfMenuRef = useRef<HTMLDivElement | null>(null);
+  const alertMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!tfMenuOpen) return;
+    hydrateAlerts();
+  }, [hydrateAlerts]);
+
+  useEffect(() => {
+    if (!tfMenuOpen && !alertMenuOpen) return;
     const onDocClick = (ev: MouseEvent) => {
-      if (tfMenuRef.current && !tfMenuRef.current.contains(ev.target as Node)) {
+      if (tfMenuOpen && tfMenuRef.current && !tfMenuRef.current.contains(ev.target as Node)) {
         setTfMenuOpen(false);
+      }
+      if (alertMenuOpen && alertMenuRef.current && !alertMenuRef.current.contains(ev.target as Node)) {
+        setAlertMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
-  }, [tfMenuOpen]);
+  }, [tfMenuOpen, alertMenuOpen]);
 
 
   const clearAi = () => {
@@ -223,6 +249,104 @@ export function ChartToolbar({ onSearch }: { onSearch: () => void }) {
             </button>
           )}
 
+          {/* Alerts badge & history popover */}
+          <div className="relative" ref={alertMenuRef}>
+            <button
+              type="button"
+              onClick={() => setAlertMenuOpen((v) => !v)}
+              data-testid="toolbar-alerts-btn"
+              title="画线触线预警与历史记录"
+              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${
+                activeAlertCount > 0
+                  ? 'border-amber-500/50 bg-amber-950/40 text-amber-200 hover:bg-amber-950/70'
+                  : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-amber-500/50 hover:text-amber-200'
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden xl:inline">预警</span>
+              {(activeAlertCount > 0 || alertHistory.length > 0) && (
+                <span
+                  data-testid="toolbar-alerts-count"
+                  className="rounded bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-300"
+                >
+                  {activeAlertCount > 0 ? activeAlertCount : alertHistory.length}
+                </span>
+              )}
+            </button>
+
+            {alertMenuOpen && (
+              <div
+                data-testid="toolbar-alerts-popover"
+                className="absolute top-9 right-0 z-50 w-80 rounded-lg border border-slate-700 bg-[#121826] p-2.5 text-xs shadow-2xl"
+              >
+                <div className="mb-2 flex items-center justify-between border-b border-slate-800 pb-1.5">
+                  <span className="font-semibold text-slate-100">
+                    画线触线预警（监控中 {activeAlertCount}）
+                  </span>
+                  {alertHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearAlertHistory}
+                      className="text-[10px] text-slate-400 hover:text-rose-300"
+                    >
+                      清空历史
+                    </button>
+                  )}
+                </div>
+                {alertHistory.length === 0 ? (
+                  <div className="py-4 text-center text-[11px] text-slate-500">
+                    暂无触发记录。选中画线后点击悬浮条铃铛图标即可开启实时触线预警。
+                  </div>
+                ) : (
+                  <div className="max-h-64 space-y-1.5 overflow-y-auto pr-0.5">
+                    {alertHistory.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-md border border-slate-800 bg-slate-900/70 p-2 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onJumpToAlert?.(item);
+                              setAlertMenuOpen(false);
+                            }}
+                            className="truncate text-left font-medium text-slate-100 hover:text-sky-300"
+                          >
+                            {item.symbol} · {item.levelLabel}
+                          </button>
+                          <span
+                            className={`shrink-0 text-[10px] font-semibold ${
+                              item.direction === 'up' ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {item.direction === 'up' ? '上穿' : '下破'} {item.targetPrice}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                          <span className="font-mono">
+                            现价 {item.hitPrice} · {new Date(item.triggeredAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDiagnoseAlert?.(buildAlertDiagnosisPrompt(item));
+                              setAlertMenuOpen(false);
+                            }}
+                            className="flex items-center gap-0.5 rounded bg-indigo-600/80 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-indigo-500"
+                          >
+                            <Sparkles className="h-2.5 w-2.5" />
+                            AI 异动诊断
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => setDsModalOpen(true)}
@@ -257,6 +381,9 @@ export function ChartToolbar({ onSearch }: { onSearch: () => void }) {
             status={connStatus}
             provider={streamProvider}
             message={streamMessage}
+            rttMs={streamRttMs}
+            reused={streamReused}
+            frameIntervalMs={frameIntervalMs}
           />
         </div>
       </header>

@@ -12,6 +12,9 @@ interface MarketState {
   connStatus: ConnStatus;
   streamProvider: string | null;
   streamMessage: string | null;
+  streamRttMs: number | null;
+  streamReused: boolean;
+  frameIntervalMs: number | null;
   lastPrice: number | null;
   spotMid: number | null;
   priceChange24hPct: number | null;
@@ -36,6 +39,9 @@ export const useMarketStore = create<MarketState>((set) => ({
   connStatus: 'connecting',
   streamProvider: null,
   streamMessage: null,
+  streamRttMs: null,
+  streamReused: false,
+  frameIntervalMs: null,
   lastPrice: null,
   spotMid: null,
   priceChange24hPct: null,
@@ -56,6 +62,9 @@ export const useMarketStore = create<MarketState>((set) => ({
         connStatus: 'connecting',
         streamProvider: null,
         streamMessage: null,
+        streamRttMs: null,
+        streamReused: false,
+        frameIntervalMs: null,
         lastPrice: null,
         spotMid: null,
         priceChange24hPct: null,
@@ -75,6 +84,9 @@ export const useMarketStore = create<MarketState>((set) => ({
       priceChange24hPct: null,
       liveCandle: null,
       streamMessage: null,
+      streamRttMs: null,
+      streamReused: false,
+      frameIntervalMs: null,
       errorMessage: null,
     })),
 

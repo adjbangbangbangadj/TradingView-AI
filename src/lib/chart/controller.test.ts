@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createChartController, type ChartLike } from './controller';
-import { AI_GROUP_ID } from './constants';
+import {
+  AI_GROUP_ID,
+  POSITION_PLAN_OVERLAY,
+  PRO_FIB_CHANNEL_OVERLAY,
+  PRO_FIB_EXTENSION_OVERLAY,
+  PRO_FIB_RETRACEMENT_OVERLAY,
+  USER_GROUP_ID,
+} from './constants';
 import type { KLineData } from 'klinecharts';
 
 interface FakeOverlay {
@@ -30,12 +37,19 @@ function makeChart(closes = [100, 101, 102, 103]) {
     getDataList: () => data,
     getVisibleRange: () => ({ from: 0, to: data.length, realFrom: 0, realTo: data.length }),
     createOverlay: vi.fn((v: unknown) => {
-      const o = v as Omit<FakeOverlay, 'id'>;
-      const id = `ov${++seq}`;
+      const o = v as Omit<FakeOverlay, 'id'> & { id?: string };
+      const id = o.id ?? `ov${++seq}`;
       overlays.push({ ...o, id, groupId: o.groupId ?? '' });
       return id;
     }),
-    overrideOverlay: vi.fn(() => true),
+    overrideOverlay: vi.fn((patch: Record<string, unknown>) => {
+      overlays = overlays.map((o) =>
+        matches({ id: patch.id, groupId: patch.groupId }, o as unknown as Record<string, unknown>)
+          ? { ...o, ...patch }
+          : o,
+      );
+      return true;
+    }),
     removeOverlay: vi.fn((f?: Record<string, unknown>) => {
       overlays = overlays.filter((o) => !matches(f, o as unknown as Record<string, unknown>));
       return true;
@@ -135,5 +149,126 @@ describe('ChartController', () => {
     expect(res.ok).toBe(false);
     expect(!res.ok && res.reason).toContain('addIndicator');
     expect(raw.createOverlay).not.toHaveBeenCalled();
+  });
+
+  it('draws AI Fib & Position Plan into ai_overlay (unlocked), normalizes seconds->ms, and rejects invalid plans', () => {
+    const { chart, raw } = makeChart([100, 102, 104, 105]);
+    const ctl = createChartController(chart, { setTimeframe: vi.fn() });
+
+    // Seconds timestamp auto-normalized to ms
+    const fibRes = ctl.drawFibRetracement({
+      startTimestamp: 1_700_000_000,
+      startPrice: 95,
+      endTimestamp: 1_700_003_600,
+      endPrice: 110,
+      preset: 'price_action',
+      logMode: true,
+    });
+    expect(fibRes.ok).toBe(true);
+    const fibArg = raw.createOverlay.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(fibArg.name).toBe(PRO_FIB_RETRACEMENT_OVERLAY);
+    expect(fibArg.groupId).toBe(AI_GROUP_ID);
+    expect(fibArg.lock).toBe(false);
+    expect((fibArg.points as { timestamp: number }[])[0]!.timestamp).toBe(1_700_000_000_000);
+
+    const extRes = ctl.drawFibExtension({
+      pointA: { timestamp: 1000, price: 90 },
+      pointB: { timestamp: 2000, price: 110 },
+      pointC: { timestamp: 3000, price: 100 },
+    });
+    expect(extRes.ok).toBe(true);
+    expect((raw.createOverlay.mock.calls.at(-1)![0] as Record<string, unknown>).name).toBe(
+      PRO_FIB_EXTENSION_OVERLAY,
+    );
+
+    // Inverted long plan MUST be rejected without calling createOverlay
+    const callsBefore = raw.createOverlay.mock.calls.length;
+    const badPos = ctl.drawPositionPlan({
+      side: 'long',
+      entryTimestamp: 2000,
+      entryPrice: 105,
+      stopLoss: 110,
+      takeProfit: 120,
+    });
+    expect(badPos.ok).toBe(false);
+    expect(raw.createOverlay.mock.calls.length).toBe(callsBefore);
+
+    const goodPos = ctl.drawPositionPlan({
+      side: 'long',
+      entryTimestamp: 2000,
+      entryPrice: 105,
+      stopLoss: 100,
+      takeProfit: 115,
+    });
+    expect(goodPos.ok).toBe(true);
+    const posId = (goodPos as { ok: true; overlayId: string }).overlayId;
+    const posArg = raw.createOverlay.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(posArg.name).toBe(POSITION_PLAN_OVERLAY);
+    expect(posArg.groupId).toBe(AI_GROUP_ID);
+
+    // Updating extendData MUST pass a brand-new object reference for klinecharts v10.1.1 shouldUpdate()
+    const prevExt = raw.getOverlays({ id: posId })[0]!.extendData;
+    expect(ctl.updateOverlayConfig(posId, { side: 'short', riskPct: 2 })).toBe(true);
+    const nextOverlay = raw.getOverlays({ id: posId })[0]!;
+    expect(nextOverlay.extendData).not.toBe(prevExt);
+    expect((nextOverlay.points[1]!.value ?? 0) < (nextOverlay.points[0]!.value ?? 0)).toBe(true);
+    expect((nextOverlay.points[2]!.value ?? 0) > (nextOverlay.points[0]!.value ?? 0)).toBe(true);
+
+    // Promoting AI overlay moves it cleanly from ai_overlay -> user_overlay
+    const promoted = ctl.promoteAiOverlayToUser(posId);
+    expect(promoted.ok).toBe(true);
+    expect(raw.getOverlays({ id: posId })).toHaveLength(0);
+    expect(raw.getOverlays({ groupId: USER_GROUP_ID })).toHaveLength(1);
+  });
+
+  it('draws AI Fib channel via drawFibChannel and preserves hidden drawings when restoring by timeframe', () => {
+    const { chart, raw } = makeChart([100, 102, 104, 105]);
+    const ctl = createChartController(chart, { setTimeframe: vi.fn() });
+
+    const chRes = ctl.drawFibChannel({
+      pointA: { timestamp: 1000, price: 98 },
+      pointB: { timestamp: 3000, price: 104 },
+      pointC: { timestamp: 2000, price: 106 },
+      preset: 'equal',
+      logMode: true,
+    });
+    expect(chRes.ok).toBe(true);
+    const chArg = raw.createOverlay.mock.calls.at(-1)![0] as Record<string, unknown>;
+    expect(chArg.name).toBe(PRO_FIB_CHANNEL_OVERLAY);
+    expect(chArg.groupId).toBe(AI_GROUP_ID);
+    expect(chArg.lock).toBe(false);
+
+    // Reject vertical channel (same A/B timestamp)
+    const badCh = ctl.drawFibChannel({
+      pointA: { timestamp: 2000, price: 98 },
+      pointB: { timestamp: 2000, price: 104 },
+      pointC: { timestamp: 3000, price: 106 },
+    });
+    expect(badCh.ok).toBe(false);
+
+    // Restore filtered by active timeframe
+    const count15m = ctl.restoreUserDrawings(
+      [
+        {
+          id: 'u_1h_only',
+          name: 'horizontalStraightLine',
+          points: [{ timestamp: 1000, value: 99 }],
+          config: { visibility: { mode: 'custom', timeframes: ['1h'] } },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'u_all',
+          name: 'horizontalStraightLine',
+          points: [{ timestamp: 2000, value: 101 }],
+          config: { visibility: { mode: 'all' } },
+          createdAt: 2,
+          updatedAt: 2,
+        },
+      ],
+      '15m',
+    );
+    expect(count15m).toBe(1);
+    expect(raw.getOverlays({ groupId: USER_GROUP_ID }).map((o) => o.id)).toEqual(['u_all']);
   });
 });

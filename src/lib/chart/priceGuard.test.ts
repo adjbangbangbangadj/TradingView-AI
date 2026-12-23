@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guardDynamicIndicatorLabel, guardPrice } from './priceGuard';
+import { guardDynamicIndicatorLabel, guardPositionPlan, guardPrice } from './priceGuard';
 
 const ref = { lastClose: 100, visibleLow: 90, visibleHigh: 110 };
 
@@ -36,5 +36,33 @@ describe('guardPrice', () => {
   });
   it('rejects when no data is loaded', () => {
     expect(guardPrice(100, { lastClose: Number.NaN, visibleLow: 0, visibleHigh: 0 })).toMatchObject({ ok: false });
+  });
+});
+
+describe('guardPositionPlan', () => {
+  it('accepts valid long and short plans within deviation limits', () => {
+    expect(guardPositionPlan({ side: 'long', entryPrice: 100, stopLoss: 95, takeProfit: 112 }, ref)).toBeNull();
+    expect(guardPositionPlan({ side: 'short', entryPrice: 100, stopLoss: 105, takeProfit: 88 }, ref)).toBeNull();
+  });
+
+  it('rejects inverted long/short stop-loss and take-profit ordering', () => {
+    const longBadSl = guardPositionPlan({ side: 'long', entryPrice: 100, stopLoss: 101, takeProfit: 110 }, ref);
+    expect(longBadSl).toMatchObject({ ok: false });
+    expect(longBadSl && !longBadSl.ok && longBadSl.reason).toContain('stopLoss < entryPrice < takeProfit');
+
+    const longBadTp = guardPositionPlan({ side: 'long', entryPrice: 100, stopLoss: 95, takeProfit: 99 }, ref);
+    expect(longBadTp).toMatchObject({ ok: false });
+
+    const shortBadSl = guardPositionPlan({ side: 'short', entryPrice: 100, stopLoss: 98, takeProfit: 90 }, ref);
+    expect(shortBadSl).toMatchObject({ ok: false });
+    expect(shortBadSl && !shortBadSl.ok && shortBadSl.reason).toContain('takeProfit < entryPrice < stopLoss');
+
+    const shortBadTp = guardPositionPlan({ side: 'short', entryPrice: 100, stopLoss: 105, takeProfit: 102 }, ref);
+    expect(shortBadTp).toMatchObject({ ok: false });
+  });
+
+  it('rejects hallucinated target prices exceeding deviation guard', () => {
+    const res = guardPositionPlan({ side: 'long', entryPrice: 100, stopLoss: 95, takeProfit: 500 }, ref);
+    expect(res).toMatchObject({ ok: false });
   });
 });

@@ -32,6 +32,7 @@ describe('alpacaAdapter 9-timeframe mapping, WS state machine & secret redaction
   });
 
   it('sends APCA headers + feed param on REST and redacts both Key and Secret in errors', async () => {
+    vi.spyOn(wsFactory, 'getServerProxyAgent').mockReturnValue(undefined);
     const secretKey = 'PK_TEST_KEY_12345';
     const secretVal = 'SK_SUPER_SECRET_98765';
 

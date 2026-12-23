@@ -45,7 +45,15 @@ function extractLastUserText(messages: readonly UIMessage[]): { id?: string; tex
   return { text: '' };
 }
 
-export function CopilotSidebar({ mtfTriggerNonce = 0, searchNonce = 0 }: { mtfTriggerNonce?: number; searchNonce?: number }) {
+export function CopilotSidebar({
+  mtfTriggerNonce = 0,
+  searchNonce = 0,
+  planEvalTrigger,
+}: {
+  mtfTriggerNonce?: number;
+  searchNonce?: number;
+  planEvalTrigger?: { nonce: number; prompt: string };
+}) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'watchlist' | 'chat' | 'playbook'>('watchlist');
@@ -247,6 +255,14 @@ export function CopilotSidebar({ mtfTriggerNonce = 0, searchNonce = 0 }: { mtfTr
       handleMtfDiagnose();
     }
   }, [mtfTriggerNonce, handleMtfDiagnose]);
+
+  const lastPlanNonceRef = useRef(planEvalTrigger?.nonce ?? 0);
+  useEffect(() => {
+    if (planEvalTrigger && planEvalTrigger.nonce > lastPlanNonceRef.current && planEvalTrigger.prompt) {
+      lastPlanNonceRef.current = planEvalTrigger.nonce;
+      handleSend(planEvalTrigger.prompt);
+    }
+  }, [planEvalTrigger, handleSend]);
 
   return (
     <aside

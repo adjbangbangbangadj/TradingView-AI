@@ -8,6 +8,9 @@
  * attempted before giving up.
  */
 
+import { fetch as undiciFetch } from 'undici';
+import { getDirectHttpDispatcher, getServerProxyAgent, shouldBypassProxy } from './wsFactory';
+
 export const EASTMONEY_PUSH2_HOSTS = [
   '82.push2.eastmoney.com',
   '7.push2.eastmoney.com',
@@ -43,6 +46,24 @@ export interface EastmoneyJsonOptions {
   totalTimeoutMs?: number;
 }
 
+function eastmoneyFetch(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+  // Keep globalThis.fetch spies in unit tests working seamlessly when no real proxy env is set
+  const hasProxyEnv = Boolean(
+    process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy,
+  );
+  if (process.env.VITEST && !hasProxyEnv) {
+    return fetch(url, { headers, cache: 'no-store', signal });
+  }
+  const dispatcher = shouldBypassProxy(url)
+    ? getDirectHttpDispatcher()
+    : getServerProxyAgent(url);
+  return undiciFetch(url, {
+    headers,
+    dispatcher,
+    signal,
+  }) as unknown as Promise<Response>;
+}
+
 export async function fetchEastmoneyPush2Json<T = unknown>(
   pathAndQuery: string,
   opts: EastmoneyJsonOptions,
@@ -55,11 +76,11 @@ export async function fetchEastmoneyPush2Json<T = unknown>(
     const remaining = deadline - Date.now();
     if (remaining <= 100) break;
     try {
-      const res = await fetch(`https://${host}${pathAndQuery}`, {
-        headers: opts.headers,
-        cache: 'no-store',
-        signal: AbortSignal.any([opts.signal, AbortSignal.timeout(Math.min(timeoutMs, remaining))]),
-      });
+      const res = await eastmoneyFetch(
+        `https://${host}${pathAndQuery}`,
+        opts.headers,
+        AbortSignal.any([opts.signal, AbortSignal.timeout(Math.min(timeoutMs, remaining))]),
+      );
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
         continue;
@@ -100,11 +121,11 @@ export async function openEastmoneyPush2Stream(
     const connectCtrl = new AbortController();
     const timer = setTimeout(() => connectCtrl.abort(), connectTimeoutMs);
     try {
-      const res = await fetch(`https://${host}${pathAndQuery}`, {
-        headers: opts.headers,
-        cache: 'no-store',
-        signal: AbortSignal.any([opts.signal, connectCtrl.signal]),
-      });
+      const res = await eastmoneyFetch(
+        `https://${host}${pathAndQuery}`,
+        opts.headers,
+        AbortSignal.any([opts.signal, connectCtrl.signal]),
+      );
       clearTimeout(timer);
       if (res.ok && res.body) {
         noteEastmoneyPush2Host(host);

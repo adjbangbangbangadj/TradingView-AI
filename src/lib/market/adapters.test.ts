@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as wsFactory from './stream/wsFactory';
 import { customBridgeAdapter, normalizeBridgeCandles } from './adapters/customBridgeAdapter';
 import { eastmoneyAdapter, parseChinaDateToUtcMs, parseEastmoneyKlines } from './adapters/eastmoneyAdapter';
 import { polygonAdapter } from './adapters/polygonAdapter';
@@ -28,6 +29,10 @@ describe('fetchWithRetry', () => {
 });
 
 describe('Yahoo adapter', () => {
+  // Keep REST fixtures on the mocked global fetch even on hosts with HTTPS_PROXY.
+  beforeEach(() => {
+    vi.spyOn(wsFactory, 'getServerProxyAgent').mockReturnValue(undefined);
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it('normalizes Yahoo chart timestamps (s -> ms) and skips null bars', () => {

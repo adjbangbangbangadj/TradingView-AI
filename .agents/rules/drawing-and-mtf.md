@@ -5,6 +5,8 @@ description: Apply when implementing manual drawing tools, user overlay persiste
 
 # Manual Drawing & Multi-Timeframe (MTF) Analysis Rules
 
+> See also [pro-drawing-fib.md](./pro-drawing-fib.md) for the Phase 1 Professional Drawing & Fibonacci Suite (`fibonacciMath.ts`, `proFibRetracement`, `proFibExtension`, `positionPlan`, `measureBox`, 3-state OHLC magnet snapping, floating style bar, and bidirectional AI drawing tools).
+
 ## 1. Manual Drawing Isolation & Persistence
 - Verify exact built-in overlay names in `node_modules/klinecharts/dist/index.d.ts` (v10.1.1) before wiring the toolbar.
 - Strictly tag all user-drawn overlays with `groupId: 'user_overlay'` (never collide with `groupId: 'ai_overlay'`).

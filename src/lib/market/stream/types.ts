@@ -9,6 +9,10 @@ export interface StatusStreamEvent {
   state: StreamStatusState;
   provider: string;
   message?: string;
+  /** Handshake / first-frame RTT in ms (lightweight telemetry). */
+  rttMs?: number;
+  /** True when the upstream WebSocket connection was reused from the server pool. */
+  reused?: boolean;
 }
 
 export interface TickStreamEvent {
@@ -24,6 +28,8 @@ export interface TickStreamEvent {
   barLow?: number;
   barTimestamp?: number;
   priceChangePercent?: number;
+  /** Optional server-observed RTT / dispatch latency hint in ms. */
+  rttMs?: number;
 }
 
 export interface HeartbeatStreamEvent {

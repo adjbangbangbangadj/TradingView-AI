@@ -44,3 +44,15 @@ Implement `src/lib/market/liveAggregator.ts` as a pure, thoroughly unit-tested T
   - `day_cumulative`: track `lastDayCumulativeVolume` baseline so `delta = max(0, currentDayVol - prevDayVol)` is added cleanly to the active intraday/daily bar without blowing up volume.
 - **Zero-Flicker KLineChart v10 Updates**: Feed synthesized single bars through `klinecharts v10.1.1` `DataLoader.subscribeBar` callback (inspect `node_modules/klinecharts/dist/index.d.ts` to confirm). NEVER re-initialize the chart, reset user zoom, or wipe `ai_overlay` / `user_overlay` on live ticks.
 - **AI Context Freshness**: Sync the live unclosed bar back into `marketStore` (throttled to ~1s for React state / indicator recalculation, while chart canvas ticks update immediately) so clicking "分析当前盘面" always feeds the latest live price and updated EMA/RSI/ATR into `contextSerializer.ts`.
+
+## 4. Low-Latency Optimization Rules (Mandatory)
+- **Domestic Direct Proxy Bypass**: All `*.eastmoney.com` endpoints (including `push2`, `push2his`, `searchapi`, and `push2delay` mirrors), `*.gtimg.cn`, `*.sinajs.cn`, and loopback hosts MUST bypass `HTTPS_PROXY`/`HTTP_PROXY` by default (honor `NO_PROXY`/`no_proxy` and require explicit `EASTMONEY_USE_PROXY=1` opt-in to proxy domestic sources).
+- **Crypto Fast Venue Selection (Happy Eyeballs + TTL Memory)**: Maintain a 10-minute TTL memory of the fastest healthy venue between **Binance** and **OKX**. On cold start or cache expiry, race both venues concurrently (first valid tick wins) and immediately fail over + refresh memory if the active venue errors or stalls.
+- **Upstream WS Reuse & Strict Resource Release**:
+  - Pool & reuse persistent upstream WS connections for **Binance** and **OKX** on the server; switch symbols/timeframes via `UNSUBSCRIBE` + `SUBSCRIBE` frames with per-subscription reference counting and idle timeout auto-close.
+  - **Alpaca Free Tier**: Strictly preserve single-connection semantics with immediate `abort` close (NEVER pool multiple symbols/connections concurrently to avoid `406 connection limit exceeded`).
+- **Zero-Buffering SSE Response Headers**: Both `/api/market/stream` and `/api/chat` MUST send `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`.
+- **Frontend Parallel Boot & Render Decoupling**:
+  - Launch `/api/market/klines` and `/api/market/stream` **in parallel** on symbol/timeframe switch; buffer early arriving ticks in memory until historical candles settle, then deterministically merge buffered ticks into the trailing bar.
+  - Batch KLineChart canvas updates via `requestAnimationFrame` (~16ms coalescing), decoupled from React sidebar state updates and Web Worker custom-indicator recomputation (kept at ~900–1000ms throttle). Never run synchronous `localStorage` / `JSON.parse` on every raw tick.
+- **Lightweight Latency Telemetry**: Track and compactly display/hover live stream frame interval & RTT (ms) alongside `ConnectionIndicator`.

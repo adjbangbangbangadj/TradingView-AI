@@ -1,7 +1,39 @@
-import { USER_RECT_OVERLAY, type UserOverlayKind } from './constants';
+import {
+  DEFAULT_ACCOUNT_SIZE,
+  DEFAULT_RISK_PCT,
+  defaultDrawingConfig,
+  HARMONIC_ABCD_OVERLAY,
+  HARMONIC_XABCD_OVERLAY,
+  MEASURE_BOX_OVERLAY,
+  POSITION_PLAN_OVERLAY,
+  PRO_FIB_CHANNEL_OVERLAY,
+  PRO_FIB_EXTENSION_OVERLAY,
+  PRO_FIB_RETRACEMENT_OVERLAY,
+  PRO_FIB_TIME_ZONE_OVERLAY,
+  USER_RECT_OVERLAY,
+  type DrawingConfig,
+  type RiskSizingDefaults,
+  type UserOverlayKind,
+} from './constants';
+import {
+  computeFibChannel,
+  computeFibExtension,
+  computeFibRetracement,
+  computeFibTimeZones,
+  computeMeasureStats,
+  computePositionPlan,
+  KEY_FIB_SUMMARY_RATIOS,
+  resolveAnchorBarIndex,
+  type FibLevel,
+  type MagnetMode,
+  type PositionPlanMetrics,
+} from './fibonacciMath';
+import { analyzeHarmonicABCD, analyzeHarmonicXABCD } from './harmonicMath';
 import type { Candle, MarketType } from '../types';
 
 export const USER_DRAWINGS_STORAGE_KEY = 'ai-chart-studio-drawings-v1';
+export const MAGNET_MODE_STORAGE_KEY = 'ai-chart-studio-magnet-mode-v1';
+export const RISK_DEFAULTS_STORAGE_KEY = 'ai-chart-studio-risk-defaults-v1';
 
 export interface PersistedPoint {
   timestamp: number;
@@ -12,6 +44,7 @@ export interface PersistedUserDrawing {
   id: string;
   name: UserOverlayKind;
   points: PersistedPoint[];
+  config?: DrawingConfig;
   createdAt: number;
   updatedAt: number;
 }
@@ -27,8 +60,20 @@ export interface UserDrawingDescription {
   kindLabel: string;
   name: UserOverlayKind;
   points: PersistedPoint[];
+  config?: DrawingConfig;
   projection?: TrendlineProjection | null;
   fibLevels?: { level: string; price: number }[];
+  fibMeta?: { logMode: boolean; reverse: boolean; kind: 'retracement' | 'extension' };
+  channelSummary?: { low: number; mid: number | null; high: number; logMode: boolean };
+  timeZoneSummary?: { nextFutureBars: number | null; count: number };
+  harmonicSummary?: {
+    pattern: string | null;
+    direction: 'bullish' | 'bearish';
+    przPrice: number;
+    ratios: Array<{ label: string; value: number }>;
+  };
+  positionPlan?: PositionPlanMetrics;
+  measureStats?: { priceDiffPct: number | null; barCount: number; durationMs: number };
   rangeBounds?: { low: number; high: number; spanPct: number };
 }
 
@@ -36,8 +81,66 @@ export function drawingStorageKey(market: MarketType, symbol: string): string {
   return `${market}:${symbol.toUpperCase()}`;
 }
 
-// SSR / Node fallback map
+/**
+ * Normalize persisted drawing records so legacy drawings without `config`
+ * (including old `fibonacciLine`) load seamlessly with sensible defaults.
+ */
+export function normalizePersistedDrawing(raw: PersistedUserDrawing): PersistedUserDrawing {
+  const inferredSide =
+    raw.name === POSITION_PLAN_OVERLAY
+      ? raw.config?.side ?? ((raw.points[1]?.value ?? 0) < (raw.points[0]?.value ?? 0) ? 'short' : 'long')
+      : undefined;
+  const baseCfg = defaultDrawingConfig(raw.name, inferredSide);
+  const merged: DrawingConfig = {
+    ...baseCfg,
+    ...(raw.config ?? {}),
+    visibility: raw.config?.visibility ? { ...raw.config.visibility } : baseCfg.visibility,
+    ...(raw.config?.alert ? { alert: { ...raw.config.alert } } : {}),
+  };
+  if (Array.isArray(raw.config?.ratios) && raw.config.ratios.length > 0) {
+    merged.ratios = raw.config.ratios.filter((r) => typeof r === 'number' && Number.isFinite(r));
+  }
+  if (Array.isArray(raw.config?.timeSequence) && raw.config.timeSequence.length > 0) {
+    merged.timeSequence = raw.config.timeSequence.filter((r) => typeof r === 'number' && Number.isFinite(r));
+  }
+  return {
+    ...raw,
+    config: merged,
+  };
+}
+
+function cloneDrawing(d: PersistedUserDrawing): PersistedUserDrawing {
+  return {
+    ...d,
+    points: d.points.map((p) => ({ ...p })),
+    config: d.config
+      ? {
+          ...d.config,
+          ...(d.config.ratios ? { ratios: [...d.config.ratios] } : {}),
+          ...(d.config.timeSequence ? { timeSequence: [...d.config.timeSequence] } : {}),
+          ...(d.config.visibility
+            ? {
+                visibility: {
+                  ...d.config.visibility,
+                  ...(d.config.visibility.timeframes
+                    ? { timeframes: [...d.config.visibility.timeframes] }
+                    : {}),
+                },
+              }
+            : {}),
+          ...(d.config.alert ? { alert: { ...d.config.alert } } : {}),
+        }
+      : undefined,
+  };
+}
+
+// SSR / Node fallbacks
 const memoryFallback = new Map<string, PersistedUserDrawing[]>();
+let memoryMagnetMode: MagnetMode = 'off';
+let memoryRiskDefaults: RiskSizingDefaults = {
+  accountSize: DEFAULT_ACCOUNT_SIZE,
+  riskPct: DEFAULT_RISK_PCT,
+};
 
 function readAllMap(): Record<string, PersistedUserDrawing[]> {
   if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
@@ -68,7 +171,10 @@ export function loadUserDrawings(market: MarketType, symbol: string): PersistedU
   const key = drawingStorageKey(market, symbol);
   const all = readAllMap();
   const list = all[key];
-  return Array.isArray(list) ? list : [];
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((d): d is PersistedUserDrawing => Boolean(d && typeof d.id === 'string' && typeof d.name === 'string' && Array.isArray(d.points)))
+    .map(normalizePersistedDrawing);
 }
 
 export function saveUserDrawings(
@@ -81,9 +187,156 @@ export function saveUserDrawings(
   if (drawings.length === 0) {
     delete all[key];
   } else {
-    all[key] = [...drawings];
+    all[key] = drawings.map(cloneDrawing);
   }
   writeAllMap(all);
+}
+
+/**
+ * Store-as-Source-of-Truth patch API: insert or replace ONE drawing by ID
+ * without disturbing drawings currently hidden on the active timeframe.
+ */
+export function upsertUserDrawing(
+  market: MarketType,
+  symbol: string,
+  drawing: PersistedUserDrawing,
+): PersistedUserDrawing[] {
+  const current = loadUserDrawings(market, symbol);
+  const idx = current.findIndex((d) => d.id === drawing.id);
+  const next =
+    idx >= 0
+      ? current.map((d, i) => (i === idx ? cloneDrawing(drawing) : d))
+      : [...current, cloneDrawing(drawing)];
+  saveUserDrawings(market, symbol, next);
+  return next;
+}
+
+/**
+ * Patch a single drawing's `config` (including `alert` / `visibility`) or `points` by ID.
+ * Strictly preserves all other stored drawings (including those hidden by timeframe visibility).
+ */
+export function patchUserDrawingById(
+  market: MarketType,
+  symbol: string,
+  id: string,
+  patch: {
+    points?: PersistedPoint[];
+    configPatch?: Partial<DrawingConfig>;
+    alertPatch?: Partial<NonNullable<DrawingConfig['alert']>>;
+  },
+): PersistedUserDrawing[] {
+  const current = loadUserDrawings(market, symbol);
+  const now = Date.now();
+  let changed = false;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    changed = true;
+    const prevCfg = d.config ?? defaultDrawingConfig(d.name);
+    const nextCfg: DrawingConfig = {
+      ...prevCfg,
+      ...(patch.configPatch ?? {}),
+    };
+    if (patch.alertPatch) {
+      nextCfg.alert = {
+        enabled: false,
+        condition: 'cross_either',
+        triggerMode: 'once_per_bar',
+        ...(prevCfg.alert ?? {}),
+        ...patch.alertPatch,
+      };
+    }
+    return {
+      ...d,
+      points: patch.points ? patch.points.map((p) => ({ ...p })) : d.points,
+      config: nextCfg,
+      updatedAt: now,
+    };
+  });
+  if (changed) saveUserDrawings(market, symbol, next);
+  return next;
+}
+
+/**
+ * Remove a single drawing by ID without disturbing drawings hidden on other timeframes.
+ */
+export function removeUserDrawingById(
+  market: MarketType,
+  symbol: string,
+  id: string,
+): PersistedUserDrawing[] {
+  const current = loadUserDrawings(market, symbol);
+  const next = current.filter((d) => d.id !== id);
+  if (next.length !== current.length) {
+    saveUserDrawings(market, symbol, next);
+  }
+  return next;
+}
+
+export function loadMagnetMode(): MagnetMode {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return memoryMagnetMode;
+  }
+  try {
+    const raw = window.localStorage.getItem(MAGNET_MODE_STORAGE_KEY);
+    if (raw === 'off' || raw === 'weak' || raw === 'strong') return raw;
+  } catch {
+    /* ignore */
+  }
+  return 'off';
+}
+
+export function saveMagnetMode(mode: MagnetMode): void {
+  memoryMagnetMode = mode;
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    window.localStorage.setItem(MAGNET_MODE_STORAGE_KEY, mode);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadRiskDefaults(): RiskSizingDefaults {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return { ...memoryRiskDefaults };
+  }
+  try {
+    const raw = window.localStorage.getItem(RISK_DEFAULTS_STORAGE_KEY);
+    if (!raw) return { accountSize: DEFAULT_ACCOUNT_SIZE, riskPct: DEFAULT_RISK_PCT };
+    const parsed = JSON.parse(raw) as Partial<RiskSizingDefaults>;
+    return {
+      accountSize:
+        typeof parsed.accountSize === 'number' && Number.isFinite(parsed.accountSize) && parsed.accountSize > 0
+          ? parsed.accountSize
+          : DEFAULT_ACCOUNT_SIZE,
+      riskPct:
+        typeof parsed.riskPct === 'number' && Number.isFinite(parsed.riskPct) && parsed.riskPct > 0
+          ? parsed.riskPct
+          : DEFAULT_RISK_PCT,
+    };
+  } catch {
+    return { accountSize: DEFAULT_ACCOUNT_SIZE, riskPct: DEFAULT_RISK_PCT };
+  }
+}
+
+export function saveRiskDefaults(defaults: Partial<RiskSizingDefaults>): void {
+  const prev = loadRiskDefaults();
+  const next: RiskSizingDefaults = {
+    accountSize:
+      typeof defaults.accountSize === 'number' && Number.isFinite(defaults.accountSize) && defaults.accountSize > 0
+        ? defaults.accountSize
+        : prev.accountSize,
+    riskPct:
+      typeof defaults.riskPct === 'number' && Number.isFinite(defaults.riskPct) && defaults.riskPct > 0
+        ? defaults.riskPct
+        : prev.riskPct,
+  };
+  memoryRiskDefaults = next;
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    window.localStorage.setItem(RISK_DEFAULTS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    /* ignore */
+  }
 }
 
 /**
@@ -135,15 +388,17 @@ export function projectTrendlinePrice(
 }
 
 /**
- * Precompute key Fibonacci retracement levels (0.382 / 0.5 / 0.618) between two anchor prices.
+ * Backwards-compatible helper: computes key Fibonacci retracement levels (0.382 / 0.5 / 0.618).
  */
 export function computeFibLevels(p1: PersistedPoint, p2: PersistedPoint): { level: string; price: number }[] {
-  const diff = p2.value - p1.value;
-  return [
-    { level: '0.382', price: p2.value - diff * 0.382 },
-    { level: '0.5', price: p2.value - diff * 0.5 },
-    { level: '0.618', price: p2.value - diff * 0.618 },
-  ];
+  const { levels } = computeFibRetracement(p1.value, p2.value, { ratios: [0.382, 0.5, 0.618] });
+  return levels.map((f) => ({ level: f.label, price: f.price }));
+}
+
+function pickSummaryFibLevels(levels: FibLevel[]): { level: string; price: number }[] {
+  const filtered = levels.filter((l) => KEY_FIB_SUMMARY_RATIOS.has(Number(l.ratio.toFixed(3))));
+  const chosen = filtered.length > 0 ? filtered : levels;
+  return chosen.slice(0, 7).map((l) => ({ level: l.label, price: l.price }));
 }
 
 const KIND_LABELS: Record<UserOverlayKind, string> = {
@@ -152,24 +407,136 @@ const KIND_LABELS: Record<UserOverlayKind, string> = {
   rayLine: '手绘趋势射线',
   [USER_RECT_OVERLAY]: '手绘价格区间',
   fibonacciLine: '手绘斐波那契',
+  [PRO_FIB_RETRACEMENT_OVERLAY]: '专业斐波那契回撤',
+  [PRO_FIB_EXTENSION_OVERLAY]: '斐波那契趋势扩展',
+  [PRO_FIB_CHANNEL_OVERLAY]: '斐波那契通道',
+  [PRO_FIB_TIME_ZONE_OVERLAY]: '斐波那契时间周期',
+  [HARMONIC_ABCD_OVERLAY]: '谐波 ABCD',
+  [HARMONIC_XABCD_OVERLAY]: '谐波 XABCD',
+  [POSITION_PLAN_OVERLAY]: '盈亏比推演箱',
+  [MEASURE_BOX_OVERLAY]: '价格时间测量尺',
 };
+
+export function drawingKindLabel(name: UserOverlayKind, side?: 'long' | 'short'): string {
+  if (name === POSITION_PLAN_OVERLAY) return side === 'short' ? '空头推演箱' : '多头推演箱';
+  return KIND_LABELS[name] ?? name;
+}
 
 export function describeUserDrawing(
   drawing: PersistedUserDrawing,
   latestCandle?: Candle | null,
+  candles?: readonly Candle[],
 ): UserDrawingDescription {
+  const cfg = drawing.config;
   const base: UserDrawingDescription = {
     id: drawing.id,
     name: drawing.name,
-    kindLabel: KIND_LABELS[drawing.name],
+    kindLabel: drawingKindLabel(drawing.name, cfg?.side),
     points: drawing.points,
+    config: cfg,
   };
 
-  const [p1, p2] = drawing.points;
+  const [p1, p2, p3, p4, p5] = drawing.points;
+  const bars = candles ?? [];
+  const lastIdx = bars.length > 0 ? bars.length - 1 : 0;
+
   if ((drawing.name === 'segment' || drawing.name === 'rayLine') && p1 && p2 && latestCandle) {
     base.projection = projectTrendlinePrice(p1, p2, latestCandle.timestamp, latestCandle.close);
   } else if (drawing.name === 'fibonacciLine' && p1 && p2) {
     base.fibLevels = computeFibLevels(p1, p2);
+    base.fibMeta = { logMode: false, reverse: false, kind: 'retracement' };
+  } else if (drawing.name === PRO_FIB_RETRACEMENT_OVERLAY && p1 && p2) {
+    const res = computeFibRetracement(p1.value, p2.value, {
+      preset: cfg?.preset ?? 'classic',
+      ratios: cfg?.ratios,
+      logMode: cfg?.logMode,
+      reverse: cfg?.reverse,
+    });
+    base.fibLevels = pickSummaryFibLevels(res.levels);
+    base.fibMeta = { logMode: res.usedLogMode, reverse: Boolean(cfg?.reverse), kind: 'retracement' };
+  } else if (drawing.name === PRO_FIB_EXTENSION_OVERLAY && p1 && p2 && p3) {
+    const res = computeFibExtension(p1.value, p2.value, p3.value, {
+      ratios: cfg?.ratios,
+      logMode: cfg?.logMode,
+    });
+    base.fibLevels = pickSummaryFibLevels(res.levels);
+    base.fibMeta = { logMode: res.usedLogMode, reverse: false, kind: 'extension' };
+  } else if (drawing.name === PRO_FIB_CHANNEL_OVERLAY && p1 && p2 && p3 && bars.length > 0) {
+    const i1 = resolveAnchorBarIndex(p1, bars, { allowExtrapolateFromIndex: false });
+    const i2 = resolveAnchorBarIndex(p2, bars, { allowExtrapolateFromIndex: false });
+    const i3 = resolveAnchorBarIndex(p3, bars, { allowExtrapolateFromIndex: false });
+    if (i1 !== null && i2 !== null && i3 !== null && i1 !== i2) {
+      const ch = computeFibChannel(
+        { index: i1, price: p1.value },
+        { index: i2, price: p2.value },
+        { index: i3, price: p3.value },
+        { preset: cfg?.channelPreset, ratios: cfg?.ratios, logMode: cfg?.logMode },
+      );
+      if (ch.valid) {
+        const b0 = ch.priceAt(lastIdx, 0);
+        const b1 = ch.priceAt(lastIdx, 1);
+        const mid = ch.priceAt(lastIdx, 0.5);
+        if (b0 !== null && b1 !== null) {
+          base.channelSummary = {
+            low: Math.min(b0, b1),
+            high: Math.max(b0, b1),
+            mid,
+            logMode: ch.usedLogMode,
+          };
+        }
+      }
+    }
+  } else if (drawing.name === PRO_FIB_TIME_ZONE_OVERLAY && p1 && p2 && bars.length > 0) {
+    const i1 = resolveAnchorBarIndex(p1, bars, { allowExtrapolateFromIndex: false });
+    const i2 = resolveAnchorBarIndex(p2, bars, { allowExtrapolateFromIndex: false });
+    if (i1 !== null && i2 !== null && i1 !== i2) {
+      const marks = computeFibTimeZones(i1, i2, {
+        sequence: cfg?.timeSequence,
+        lastBarIndex: lastIdx,
+      });
+      const nextFuture = marks.find((m) => m.isFuture);
+      base.timeZoneSummary = {
+        nextFutureBars: nextFuture ? Math.round(nextFuture.barIndex - lastIdx) : null,
+        count: marks.length,
+      };
+    }
+  } else if (drawing.name === HARMONIC_ABCD_OVERLAY && p1 && p2 && p3 && p4) {
+    const res = analyzeHarmonicABCD([p1, p2, p3, p4]);
+    if (res.valid) {
+      base.harmonicSummary = {
+        pattern: res.pattern,
+        direction: res.direction,
+        przPrice: res.przPrice,
+        ratios: res.ratios.map((r) => ({ label: r.label, value: r.value })),
+      };
+    }
+  } else if (drawing.name === HARMONIC_XABCD_OVERLAY && p1 && p2 && p3 && p4 && p5) {
+    const res = analyzeHarmonicXABCD([p1, p2, p3, p4, p5]);
+    if (res.valid) {
+      base.harmonicSummary = {
+        pattern: res.pattern,
+        direction: res.direction,
+        przPrice: res.przPrice,
+        ratios: res.ratios.map((r) => ({ label: r.label, value: r.value })),
+      };
+    }
+  } else if (drawing.name === POSITION_PLAN_OVERLAY && p1 && p2 && p3) {
+    const side = cfg?.side ?? (p2.value < p1.value ? 'short' : 'long');
+    base.positionPlan = computePositionPlan({
+      side,
+      entry: p1.value,
+      takeProfit: p2.value,
+      stopLoss: p3.value,
+      accountSize: cfg?.accountSize,
+      riskPct: cfg?.riskPct,
+    });
+  } else if (drawing.name === MEASURE_BOX_OVERLAY && p1 && p2) {
+    const stats = computeMeasureStats(p1, p2, bars);
+    base.measureStats = {
+      priceDiffPct: stats.priceDiffPct,
+      barCount: stats.barCount,
+      durationMs: stats.durationMs,
+    };
   } else if (drawing.name === USER_RECT_OVERLAY && p1 && p2) {
     const low = Math.min(p1.value, p2.value);
     const high = Math.max(p1.value, p2.value);

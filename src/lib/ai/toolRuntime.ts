@@ -80,6 +80,14 @@ export async function executeChartTool(
         return controller.drawHorizontalLine(TOOL_SCHEMAS.drawHorizontalLine.parse(input));
       case 'drawPriceRange':
         return controller.drawPriceRange(TOOL_SCHEMAS.drawPriceRange.parse(input));
+      case 'drawFibRetracement':
+        return controller.drawFibRetracement(TOOL_SCHEMAS.drawFibRetracement.parse(input));
+      case 'drawFibExtension':
+        return controller.drawFibExtension(TOOL_SCHEMAS.drawFibExtension.parse(input));
+      case 'drawFibChannel':
+        return controller.drawFibChannel(TOOL_SCHEMAS.drawFibChannel.parse(input));
+      case 'drawPositionPlan':
+        return controller.drawPositionPlan(TOOL_SCHEMAS.drawPositionPlan.parse(input));
       case 'addIndicator':
         return controller.addIndicator(TOOL_SCHEMAS.addIndicator.parse(input));
       case 'switchTimeframe':

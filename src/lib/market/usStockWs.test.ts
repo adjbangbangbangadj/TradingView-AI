@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as wsFactory from './stream/wsFactory';
 import { alpacaAdapter } from './adapters/alpacaAdapter';
 import { finnhubAdapter } from './adapters/finnhubAdapter';
 import { alignBucketTimestamp, mergeTickIntoCandle } from './liveBarBuilder';
@@ -184,6 +185,7 @@ describe('Finnhub & Alpaca REST adapters', () => {
   });
 
   it('Alpaca requires both key and secret and parses IEX bars cleanly', async () => {
+    vi.spyOn(wsFactory, 'getServerProxyAgent').mockReturnValue(undefined);
     await expect(
       alpacaAdapter.fetchKlines({ symbol: 'AAPL', timeframe: '1h', limit: 10, apiKey: 'only_key' }),
     ).rejects.toMatchObject({ code: 'AUTH_FAILED' });

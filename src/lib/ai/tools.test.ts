@@ -4,7 +4,10 @@ import {
   addIndicatorSchema,
   clearAiDrawingsSchema,
   createCustomIndicatorSchema,
+  drawFibExtensionSchema,
+  drawFibRetracementSchema,
   drawHorizontalLineSchema,
+  drawPositionPlanSchema,
   drawPriceRangeSchema,
   runBacktestSchema,
   switchTimeframeSchema,
@@ -72,12 +75,64 @@ describe('tool Zod schemas', () => {
       }).success,
     ).toBe(false);
   });
+
+  it('validates drawFibRetracement, drawFibExtension, and drawPositionPlan schemas', () => {
+    expect(
+      drawFibRetracementSchema.safeParse({
+        startTimestamp: 1700000000,
+        startPrice: 90000,
+        endTimestamp: 1700003600,
+        endPrice: 95000,
+        preset: 'price_action',
+        logMode: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      drawFibRetracementSchema.safeParse({
+        startTimestamp: 1700000000,
+        startPrice: -10,
+        endTimestamp: 1700003600,
+        endPrice: 95000,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      drawFibExtensionSchema.safeParse({
+        pointA: { timestamp: 1000, price: 100 },
+        pointB: { timestamp: 2000, price: 120 },
+        pointC: { timestamp: 3000, price: 110 },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      drawPositionPlanSchema.safeParse({
+        side: 'long',
+        entryTimestamp: 1700000000,
+        entryPrice: 95000,
+        stopLoss: 93000,
+        takeProfit: 100000,
+      }).success,
+    ).toBe(true);
+    expect(
+      drawPositionPlanSchema.safeParse({
+        side: 'invalid',
+        entryTimestamp: 1700000000,
+        entryPrice: 95000,
+        stopLoss: 93000,
+        takeProfit: 100000,
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe('toolRuntime', () => {
   const mockController = (): ChartController => ({
     drawHorizontalLine: vi.fn(() => ({ ok: true as const, overlayId: 'hl1' })),
     drawPriceRange: vi.fn(() => ({ ok: true as const, overlayId: 'rg1' })),
+    drawFibRetracement: vi.fn(() => ({ ok: true as const, overlayId: 'fib1' })),
+    drawFibExtension: vi.fn(() => ({ ok: true as const, overlayId: 'ext1' })),
+    drawFibChannel: vi.fn(() => ({ ok: true as const, overlayId: 'ch1' })),
+    drawPositionPlan: vi.fn(() => ({ ok: true as const, overlayId: 'pos1' })),
     addIndicator: vi.fn(() => ({ ok: true as const, overlayId: 'ind1' })),
     removeIndicator: vi.fn(() => ({ ok: true as const })),
     hasIndicator: vi.fn(() => false),
@@ -88,6 +143,10 @@ describe('toolRuntime', () => {
     startUserDrawing: vi.fn(() => null),
     cancelPendingDrawing: vi.fn(),
     setMagnetMode: vi.fn(),
+    getSelectedOverlay: vi.fn(() => null),
+    selectOverlayById: vi.fn(() => true),
+    updateOverlayConfig: vi.fn(() => true),
+    promoteAiOverlayToUser: vi.fn(() => ({ ok: true as const, overlayId: 'u1' })),
     deleteSelectedUserOverlay: vi.fn(() => ({ ok: true as const })),
     clearUserDrawings: vi.fn(() => ({ ok: true as const })),
     listUserDrawings: vi.fn(() => []),
@@ -103,6 +162,10 @@ describe('toolRuntime', () => {
   it('dispatches valid tool calls and rejects invalid inputs safely', async () => {
     const ctl = mockController();
     expect(await executeChartTool(ctl, 'drawHorizontalLine', { price: 100, label: 'S1' })).toMatchObject({ ok: true, overlayId: 'hl1' });
+    expect(await executeChartTool(ctl, 'drawFibRetracement', { startTimestamp: 1000, startPrice: 90, endTimestamp: 2000, endPrice: 110 })).toMatchObject({ ok: true, overlayId: 'fib1' });
+    expect(await executeChartTool(ctl, 'drawFibExtension', { pointA: { timestamp: 1000, price: 90 }, pointB: { timestamp: 2000, price: 110 }, pointC: { timestamp: 3000, price: 100 } })).toMatchObject({ ok: true, overlayId: 'ext1' });
+    expect(await executeChartTool(ctl, 'drawFibChannel', { pointA: { timestamp: 1000, price: 90 }, pointB: { timestamp: 2000, price: 110 }, pointC: { timestamp: 3000, price: 105 } })).toMatchObject({ ok: true, overlayId: 'ch1' });
+    expect(await executeChartTool(ctl, 'drawPositionPlan', { side: 'long', entryTimestamp: 1000, entryPrice: 100, stopLoss: 95, takeProfit: 110 })).toMatchObject({ ok: true, overlayId: 'pos1' });
     expect(await executeChartTool(ctl, 'drawHorizontalLine', { price: -5, label: 'S1' })).toMatchObject({ ok: false });
     expect(await executeChartTool(ctl, 'notATool', {})).toMatchObject({ ok: false });
     expect(await executeChartTool(null, 'clearAiDrawings', {})).toMatchObject({ ok: false });

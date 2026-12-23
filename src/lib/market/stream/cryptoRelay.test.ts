@@ -2,6 +2,7 @@ import { okxAdapter } from '../adapters/okxAdapter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as wsFactory from './wsFactory';
 import { startCryptoRelay } from './cryptoRelay';
+import { POOL_IDLE_CLOSE_MS, resetSharedCryptoWsPool } from './cryptoWsPool';
 import type { MarketStreamEvent, UpstreamRelayContext } from './types';
 
 interface FakeSocket {
@@ -51,7 +52,11 @@ function context(provider: 'binance' | 'okx', events: MarketStreamEvent[]): Upst
 }
 
 describe('crypto relay low-latency paths', () => {
-  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  afterEach(() => {
+    resetSharedCryptoWsPool();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   it('uses only OKX snapshots while reconnecting an interrupted OKX stream', async () => {
     vi.useFakeTimers();
@@ -80,6 +85,10 @@ describe('crypto relay low-latency paths', () => {
     expect(sockets).toHaveLength(2);
     expect(sockets[1]!.url).toBe(sockets[0]!.url);
     handle.close();
+    // Broken socket[0] was closed on reconnect; warm socket[1] stays pooled until idle reap
+    expect(sockets[0]!.closed).toBe(true);
+    expect(sockets[1]!.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(POOL_IDLE_CLOSE_MS + 10);
     expect(sockets.every((s) => s.closed)).toBe(true);
   });
 

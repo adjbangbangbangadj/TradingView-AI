@@ -1,4 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import {
+  HARMONIC_XABCD_OVERLAY,
+  POSITION_PLAN_OVERLAY,
+  PRO_FIB_CHANNEL_OVERLAY,
+  PRO_FIB_EXTENSION_OVERLAY,
+  PRO_FIB_RETRACEMENT_OVERLAY,
+} from '../chart/constants';
 import { buildChartContext, candlesToCsv, fmt, serializeContext } from './contextSerializer';
 import type { Candle } from '../types';
 
@@ -52,5 +59,110 @@ describe('buildChartContext / serializeContext', () => {
     expect(a).toContain('change24h=1.23%');
     expect(a).toContain('[ai] hline 30100 "R1"');
     expect(a).toContain('t,o,h,l,c,v');
+  });
+
+  it('serializes proFibRetracement, proFibExtension, and positionPlan summaries cleanly', () => {
+    const richCtx = buildChartContext({
+      symbol: 'BTCUSDT',
+      timeframe: '1h',
+      candles,
+      overlays: [],
+      userDrawings: [
+        {
+          id: 'f1',
+          name: PRO_FIB_RETRACEMENT_OVERLAY,
+          points: [
+            { timestamp: candles[100]!.timestamp, value: 30000 },
+            { timestamp: candles[120]!.timestamp, value: 31000 },
+          ],
+          config: { preset: 'classic', logMode: false, reverse: false },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'e1',
+          name: PRO_FIB_EXTENSION_OVERLAY,
+          points: [
+            { timestamp: candles[100]!.timestamp, value: 30000 },
+            { timestamp: candles[110]!.timestamp, value: 31000 },
+            { timestamp: candles[120]!.timestamp, value: 30500 },
+          ],
+          createdAt: 2,
+          updatedAt: 2,
+        },
+        {
+          id: 'p1',
+          name: POSITION_PLAN_OVERLAY,
+          points: [
+            { timestamp: candles[130]!.timestamp, value: 30000 },
+            { timestamp: candles[145]!.timestamp, value: 33000 },
+            { timestamp: candles[145]!.timestamp, value: 29000 },
+          ],
+          config: { side: 'long', accountSize: 10_000, riskPct: 1 },
+          createdAt: 3,
+          updatedAt: 3,
+        },
+      ],
+      priceChange24hPct: 2.0,
+    });
+    const text = serializeContext(richCtx);
+    expect(text).toContain('专业斐波那契回撤');
+    expect(text).toContain('0.618=30382');
+    expect(text).toContain('FibExt(');
+    expect(text).toContain('1.618=32118');
+    expect(text).toContain('多头推演箱');
+    expect(text).toContain('entry=30000');
+    expect(text).toContain('SL=29000(-3.33%)');
+    expect(text).toContain('TP=33000(+10.00%)');
+    expect(text).toContain('R:R=1:3.00');
+  });
+
+  it('filters hidden timeframe drawings and serializes proFibChannel & harmonicXABCD', () => {
+    const ctxP2 = buildChartContext({
+      symbol: 'BTCUSDT',
+      timeframe: '15m',
+      candles,
+      overlays: [],
+      userDrawings: [
+        {
+          id: 'hidden_1h',
+          name: 'horizontalStraightLine',
+          points: [{ timestamp: candles[120]!.timestamp, value: 29999 }],
+          config: { visibility: { mode: 'custom', timeframes: ['1h'] } },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'ch1',
+          name: PRO_FIB_CHANNEL_OVERLAY,
+          points: [
+            { timestamp: candles[150]!.timestamp, value: 30000 },
+            { timestamp: candles[180]!.timestamp, value: 30600 },
+            { timestamp: candles[160]!.timestamp, value: 30500 },
+          ],
+          createdAt: 2,
+          updatedAt: 2,
+        },
+        {
+          id: 'hx1',
+          name: HARMONIC_XABCD_OVERLAY,
+          points: [
+            { timestamp: candles[150]!.timestamp, value: 100 },
+            { timestamp: candles[160]!.timestamp, value: 200 },
+            { timestamp: candles[170]!.timestamp, value: 138.2 },
+            { timestamp: candles[180]!.timestamp, value: 176.4 },
+            { timestamp: candles[190]!.timestamp, value: 121.4 },
+          ],
+          createdAt: 3,
+          updatedAt: 3,
+        },
+      ],
+      priceChange24hPct: 1.0,
+    });
+    const text = serializeContext(ctxP2);
+    expect(text).not.toContain('29999'); // Hidden on 15m!
+    expect(text).toContain('斐波那契通道');
+    expect(text).toContain('看涨 Gartley');
+    expect(text).toContain('PRZ=121.4');
   });
 });

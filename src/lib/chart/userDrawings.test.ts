@@ -1,12 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildChartContext, serializeContext } from '../ai/contextSerializer';
-import { AI_GROUP_ID, USER_GROUP_ID, USER_RECT_OVERLAY } from './constants';
+import {
+  AI_GROUP_ID,
+  POSITION_PLAN_OVERLAY,
+  PRO_FIB_EXTENSION_OVERLAY,
+  PRO_FIB_RETRACEMENT_OVERLAY,
+  USER_GROUP_ID,
+  USER_RECT_OVERLAY,
+} from './constants';
 import { createChartController, type ChartLike } from './controller';
 import {
   computeFibLevels,
   describeUserDrawing,
+  loadMagnetMode,
+  loadRiskDefaults,
   loadUserDrawings,
+  normalizePersistedDrawing,
   projectTrendlinePrice,
+  saveMagnetMode,
+  saveRiskDefaults,
   saveUserDrawings,
   type PersistedUserDrawing,
 } from './userDrawings';
@@ -108,10 +120,95 @@ describe('projectTrendlinePrice & user drawings math', () => {
     };
     saveUserDrawings('crypto', 'BTCUSDT', [d1]);
     saveUserDrawings('cn_a_share', '600519', []);
-    expect(loadUserDrawings('crypto', 'BTCUSDT')).toEqual([d1]);
+    expect(loadUserDrawings('crypto', 'BTCUSDT')).toMatchObject([
+      {
+        ...d1,
+        config: { color: '#38bdf8', lineStyle: 'solid', locked: false },
+      },
+    ]);
     expect(loadUserDrawings('cn_a_share', '600519')).toEqual([]);
     saveUserDrawings('crypto', 'BTCUSDT', []);
     expect(loadUserDrawings('crypto', 'BTCUSDT')).toEqual([]);
+  });
+
+  it('migrates legacy drawings without config seamlessly and preserves custom config on reload', () => {
+    const legacyRaw: PersistedUserDrawing = {
+      id: 'legacy_fib_1',
+      name: 'fibonacciLine',
+      points: [
+        { timestamp: 1000, value: 100 },
+        { timestamp: 2000, value: 200 },
+      ],
+      createdAt: 10,
+      updatedAt: 10,
+    };
+    const migrated = normalizePersistedDrawing(legacyRaw);
+    expect(migrated.config).toBeDefined();
+    expect(migrated.config?.locked).toBe(false);
+
+    const proFib: PersistedUserDrawing = {
+      id: 'pf1',
+      name: PRO_FIB_RETRACEMENT_OVERLAY,
+      points: [
+        { timestamp: 1000, value: 100 },
+        { timestamp: 2000, value: 400 },
+      ],
+      config: {
+        preset: 'price_action',
+        ratios: [-0.5, 0, 0.5, 0.618, 0.705, 1],
+        logMode: true,
+        reverse: true,
+        extendRight: false,
+        fillOpacity: 0.12,
+        color: '#a78bfa',
+        lineStyle: 'dashed',
+        locked: true,
+      },
+      createdAt: 20,
+      updatedAt: 20,
+    };
+    const pos: PersistedUserDrawing = {
+      id: 'pp1',
+      name: POSITION_PLAN_OVERLAY,
+      points: [
+        { timestamp: 1000, value: 100 },
+        { timestamp: 5000, value: 120 },
+        { timestamp: 5000, value: 90 },
+      ],
+      config: { side: 'long', accountSize: 50_000, riskPct: 2 },
+      createdAt: 30,
+      updatedAt: 30,
+    };
+    const ext: PersistedUserDrawing = {
+      id: 'ext1',
+      name: PRO_FIB_EXTENSION_OVERLAY,
+      points: [
+        { timestamp: 1000, value: 100 },
+        { timestamp: 2000, value: 200 },
+        { timestamp: 3000, value: 150 },
+      ],
+      createdAt: 40,
+      updatedAt: 40,
+    };
+
+    saveUserDrawings('us_stock', 'NVDA', [legacyRaw, proFib, pos, ext]);
+    const loaded = loadUserDrawings('us_stock', 'NVDA');
+    expect(loaded).toHaveLength(4);
+    expect(loaded[0]!.config).toBeDefined();
+    expect(loaded[1]!.config?.logMode).toBe(true);
+    expect(loaded[1]!.config?.preset).toBe('price_action');
+    expect(loaded[2]!.config?.accountSize).toBe(50_000);
+    expect(loaded[2]!.config?.riskPct).toBe(2);
+    expect(loaded[3]!.config?.ratios).toContain(1.618);
+
+    saveMagnetMode('strong');
+    expect(loadMagnetMode()).toBe('strong');
+    saveMagnetMode('off');
+    expect(loadMagnetMode()).toBe('off');
+
+    saveRiskDefaults({ accountSize: 25_000, riskPct: 0.5 });
+    expect(loadRiskDefaults()).toEqual({ accountSize: 25_000, riskPct: 0.5 });
+    saveRiskDefaults({ accountSize: 10_000, riskPct: 1 });
   });
 });
 

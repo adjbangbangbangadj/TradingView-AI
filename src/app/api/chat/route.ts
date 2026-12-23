@@ -166,7 +166,13 @@ export async function POST(req: Request) {
       },
     });
 
-    return createUIMessageStreamResponse({ stream: uiStream });
+    return createUIMessageStreamResponse({
+      stream: uiStream,
+      headers: {
+        'Cache-Control': 'no-cache, no-transform',
+        'X-Accel-Buffering': 'no',
+      },
+    });
   } catch (e) {
     await mcpManager.closeAll();
     return Response.json({ error: safeFormatError(e) }, { status: 502 });

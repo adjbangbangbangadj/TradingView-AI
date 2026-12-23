@@ -88,18 +88,50 @@ export function ConnectionIndicator({
   status,
   provider,
   message,
+  rttMs,
+  reused,
+  frameIntervalMs,
 }: {
   status: ConnStatus;
   provider?: string | null;
   message?: string | null;
+  rttMs?: number | null;
+  reused?: boolean;
+  frameIntervalMs?: number | null;
 }) {
   const meta = STATUS_META[status];
   const shortProv = provider ? (PROVIDER_SHORT[provider] ?? provider) : '';
   const displayLabel =
     status === 'live' && shortProv ? `${shortProv} 实时` : meta.label;
-  const titleText = message
-    ? `行情流：${displayLabel} — ${message}`
-    : `行情连接状态：${displayLabel}${shortProv ? ` (${shortProv})` : ''}`;
+  const showLatency =
+    (status === 'live' || status === 'polling') &&
+    ((typeof rttMs === 'number' && Number.isFinite(rttMs) && rttMs >= 0) ||
+      (typeof frameIntervalMs === 'number' && Number.isFinite(frameIntervalMs) && frameIntervalMs >= 0));
+  const metricMs =
+    typeof rttMs === 'number' && Number.isFinite(rttMs) && rttMs >= 0
+      ? Math.round(rttMs)
+      : typeof frameIntervalMs === 'number' && Number.isFinite(frameIntervalMs)
+        ? Math.round(frameIntervalMs)
+        : null;
+  const latencyColor =
+    metricMs === null
+      ? 'text-slate-400'
+      : metricMs <= 250
+        ? 'text-emerald-400/90'
+        : metricMs <= 800
+          ? 'text-amber-300/90'
+          : 'text-rose-300/90';
+
+  const details: string[] = [];
+  if (shortProv) details.push(`源: ${shortProv}`);
+  if (status === 'live') details.push(reused ? 'WS 连接: 复用' : 'WS 连接: 新建');
+  if (typeof rttMs === 'number' && Number.isFinite(rttMs)) details.push(`首帧/RTT: ${Math.round(rttMs)}ms`);
+  if (typeof frameIntervalMs === 'number' && Number.isFinite(frameIntervalMs)) {
+    details.push(`最近 Tick 间隔: ${Math.round(frameIntervalMs)}ms`);
+  }
+  if (message) details.push(message);
+
+  const titleText = `行情链路：${displayLabel}${details.length ? ` · ${details.join(' · ')}` : ''}`;
 
   return (
     <div
@@ -113,6 +145,14 @@ export function ConnectionIndicator({
       <span className={`font-medium ${meta.text}`}>
         {status === 'market_closed' ? <ClosedSession message={message} /> : displayLabel}
       </span>
+      {showLatency && metricMs !== null && (
+        <span
+          data-testid="conn-latency-ms"
+          className={`border-l border-slate-800 pl-1.5 font-mono text-[10px] tabular-nums ${latencyColor}`}
+        >
+          {metricMs}ms
+        </span>
+      )}
     </div>
   );
 }

@@ -2,16 +2,20 @@
 
 import { useState } from 'react';
 import {
+  AlignJustify,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Code2,
   FlaskConical,
+  GitBranch,
   Layers,
   Minus,
   Plug,
+  SlidersHorizontal,
   Square,
+  Target,
   Trash2,
   Wrench,
   XCircle,
@@ -32,6 +36,10 @@ interface ToolCallCardProps {
 const TOOL_LABELS: Record<string, string> = {
   drawHorizontalLine: '绘制水平价位线',
   drawPriceRange: '标记价格区间',
+  drawFibRetracement: '绘制斐波那契回撤',
+  drawFibExtension: '绘制斐波那契扩展',
+  drawFibChannel: '绘制斐波那契通道',
+  drawPositionPlan: '绘制盈亏比推演箱',
   addIndicator: '添加/更新指标',
   switchTimeframe: '切换图表周期',
   clearAiDrawings: '清除 AI 画线',
@@ -47,6 +55,21 @@ function summarizeInput(toolName: string, input: unknown): string {
       return `${obj.label ?? ''} @ ${obj.price ?? ''}`.trim();
     case 'drawPriceRange':
       return `${obj.label ?? ''} (${obj.startPrice ?? ''}–${obj.endPrice ?? ''})`.trim();
+    case 'drawFibRetracement':
+      return `${obj.label ?? obj.preset ?? 'classic'} (${obj.startPrice ?? ''} → ${obj.endPrice ?? ''})`.trim();
+    case 'drawFibExtension': {
+      const a = (obj.pointA as { price?: number } | undefined)?.price ?? '';
+      const b = (obj.pointB as { price?: number } | undefined)?.price ?? '';
+      const c = (obj.pointC as { price?: number } | undefined)?.price ?? '';
+      return `${obj.label ?? 'FibExt'} (${a} → ${b} → ${c})`.trim();
+    }
+    case 'drawFibChannel': {
+      const a = (obj.pointA as { price?: number } | undefined)?.price ?? '';
+      const b = (obj.pointB as { price?: number } | undefined)?.price ?? '';
+      return `${obj.label ?? 'Fib通道'} (${a} → ${b})`.trim();
+    }
+    case 'drawPositionPlan':
+      return `${obj.side === 'short' ? '空头' : '多头'} E:${obj.entryPrice ?? ''} SL:${obj.stopLoss ?? ''} TP:${obj.takeProfit ?? ''}`.trim();
     case 'addIndicator': {
       const params = Array.isArray(obj.params) && obj.params.length ? `(${obj.params.join(',')})` : '';
       return `${obj.name ?? ''}${params}`;
@@ -78,6 +101,14 @@ function ToolIcon({ name, isMcp }: { name: string; isMcp: boolean }) {
       return <Minus className={cls} />;
     case 'drawPriceRange':
       return <Square className={cls} />;
+    case 'drawFibRetracement':
+      return <AlignJustify className={cls} />;
+    case 'drawFibExtension':
+      return <GitBranch className={cls} />;
+    case 'drawFibChannel':
+      return <SlidersHorizontal className={cls} />;
+    case 'drawPositionPlan':
+      return <Target className={cls} />;
     case 'addIndicator':
       return <Layers className={cls} />;
     case 'clearAiDrawings':
