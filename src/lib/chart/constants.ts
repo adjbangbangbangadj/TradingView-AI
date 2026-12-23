@@ -29,6 +29,12 @@ export const HARMONIC_ABCD_OVERLAY = 'harmonicABCD';
 export const HARMONIC_XABCD_OVERLAY = 'harmonicXABCD';
 export const POSITION_PLAN_OVERLAY = 'positionPlan';
 export const MEASURE_BOX_OVERLAY = 'measureBox';
+export const PRO_FRVP_OVERLAY = 'proFRVP';
+export const ANCHORED_VWAP_OVERLAY = 'anchoredVwap';
+export const PRO_ZONE_BOX_OVERLAY = 'proZoneBox';
+export const HORIZONTAL_RAY_OVERLAY = 'horizontalRay';
+export const PATH_DRAWING_OVERLAY = 'pathDrawing';
+export const TEXT_CALLOUT_OVERLAY = 'textCallout';
 
 export type DrawingToolId =
   | 'pointer'
@@ -42,6 +48,12 @@ export type DrawingToolId =
   | 'fibTimeZone'
   | 'harmonicABCD'
   | 'harmonicXABCD'
+  | 'frvp'
+  | 'avwap'
+  | 'zoneBox'
+  | 'hray'
+  | 'path'
+  | 'callout'
   | 'longPos'
   | 'shortPos'
   | 'measure';
@@ -58,6 +70,12 @@ export type UserOverlayKind =
   | typeof PRO_FIB_TIME_ZONE_OVERLAY
   | typeof HARMONIC_ABCD_OVERLAY
   | typeof HARMONIC_XABCD_OVERLAY
+  | typeof PRO_FRVP_OVERLAY
+  | typeof ANCHORED_VWAP_OVERLAY
+  | typeof PRO_ZONE_BOX_OVERLAY
+  | typeof HORIZONTAL_RAY_OVERLAY
+  | typeof PATH_DRAWING_OVERLAY
+  | typeof TEXT_CALLOUT_OVERLAY
   | typeof POSITION_PLAN_OVERLAY
   | typeof MEASURE_BOX_OVERLAY;
 
@@ -72,6 +90,12 @@ export const TOOL_TO_OVERLAY: Record<Exclude<DrawingToolId, 'pointer'>, UserOver
   fibTimeZone: PRO_FIB_TIME_ZONE_OVERLAY,
   harmonicABCD: HARMONIC_ABCD_OVERLAY,
   harmonicXABCD: HARMONIC_XABCD_OVERLAY,
+  frvp: PRO_FRVP_OVERLAY,
+  avwap: ANCHORED_VWAP_OVERLAY,
+  zoneBox: PRO_ZONE_BOX_OVERLAY,
+  hray: HORIZONTAL_RAY_OVERLAY,
+  path: PATH_DRAWING_OVERLAY,
+  callout: TEXT_CALLOUT_OVERLAY,
   longPos: POSITION_PLAN_OVERLAY,
   shortPos: POSITION_PLAN_OVERLAY,
   measure: MEASURE_BOX_OVERLAY,
@@ -129,6 +153,14 @@ export interface DrawingConfig {
   // Phase 2: Timeframe visibility & live price-touch alerts
   visibility?: TimeframeVisibility;
   alert?: DrawingAlertConfig;
+  // Phase 3A: Volume tools & price-action annotations
+  rowCount?: number;
+  valueAreaPct?: number;
+  showVwapBands?: boolean;
+  vwapMultipliers?: number[];
+  zoneSide?: 'demand' | 'supply';
+  showMidline?: boolean;
+  text?: string;
 }
 
 export interface RiskSizingDefaults {
@@ -198,6 +230,68 @@ export function defaultDrawingConfig(
       lineStyle: 'solid',
       locked: false,
       fillOpacity: 0.14,
+      visibility: { mode: 'all' },
+    };
+  }
+  if (kind === PRO_FRVP_OVERLAY) {
+    return {
+      color: '#f59e0b',
+      lineStyle: 'solid',
+      locked: false,
+      rowCount: 24,
+      valueAreaPct: 0.7,
+      extendRight: false,
+      fillOpacity: 0.25,
+      visibility: { mode: 'all' },
+    };
+  }
+  if (kind === ANCHORED_VWAP_OVERLAY) {
+    return {
+      color: '#fbbf24',
+      lineStyle: 'solid',
+      locked: false,
+      showVwapBands: true,
+      vwapMultipliers: [1, 2],
+      fillOpacity: 0.08,
+      visibility: { mode: 'all' },
+    };
+  }
+  if (kind === PRO_ZONE_BOX_OVERLAY) {
+    return {
+      color: '#10b981',
+      lineStyle: 'solid',
+      locked: false,
+      zoneSide: 'demand',
+      showMidline: true,
+      extendRight: true,
+      text: '需求区',
+      fillOpacity: 0.16,
+      visibility: { mode: 'all' },
+    };
+  }
+  if (kind === HORIZONTAL_RAY_OVERLAY) {
+    return {
+      color: '#38bdf8',
+      lineStyle: 'solid',
+      locked: false,
+      text: '',
+      visibility: { mode: 'all' },
+    };
+  }
+  if (kind === PATH_DRAWING_OVERLAY) {
+    return {
+      color: '#38bdf8',
+      lineStyle: 'solid',
+      locked: false,
+      visibility: { mode: 'all' },
+    };
+  }
+  if (kind === TEXT_CALLOUT_OVERLAY) {
+    return {
+      color: '#f59e0b',
+      lineStyle: 'solid',
+      locked: false,
+      text: '复盘标注',
       visibility: { mode: 'all' },
     };
   }

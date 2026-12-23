@@ -776,6 +776,10 @@ export function KLineChartView({
       if (e.key === 'Escape') {
         controller.cancelPendingDrawing();
         useChartStore.getState().setActiveDrawingTool('pointer');
+      } else if (e.key === 'Enter') {
+        if (controller.finishPendingDrawing()) {
+          e.preventDefault();
+        }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (useChartStore.getState().selectedUserOverlayId) {
           e.preventDefault();

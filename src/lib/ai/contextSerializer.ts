@@ -181,6 +181,22 @@ export function serializeContext(ctx: ChartContext): string {
             const ratioStr = h.ratios.map((r) => `${r.label}=${r.value.toFixed(3)}`).join(' ');
             extras.push(`${pat} PRZ=${p(h.przPrice)} (${ratioStr})`);
           }
+          if (d.frvpSummary) {
+            const f = d.frvpSummary;
+            extras.push(`POC=${p(f.poc)} VAH=${p(f.vah)} VAL=${p(f.val)}`);
+          }
+          if (d.avwapSummary) {
+            const av = d.avwapSummary;
+            const dev = av.diffPct !== null ? ` (现价偏离 ${av.diffPct >= 0 ? '+' : ''}${av.diffPct}%)` : '';
+            extras.push(`成本=${p(av.price)}${dev}`);
+          }
+          if (d.zoneSummary) {
+            const z = d.zoneSummary;
+            extras.push(`"${z.label}" 区间=${p(z.low)}-${p(z.high)}`);
+          }
+          if (d.rayNote) {
+            extras.push(`"${d.rayNote}"`);
+          }
           if (d.positionPlan) {
             const mp = d.positionPlan;
             const sideText = mp.side === 'long' ? '多头' : '空头';

@@ -85,3 +85,19 @@ Extend `src/lib/chart/fibonacciMath.ts` (and add `src/lib/chart/harmonicMath.ts`
   - Include a compact **"预警" badge & history popover** in `ChartToolbar` showing active drawing alerts count and recent triggered logs (click to jump/select drawing).
   - Every alert toast & triggered log entry provides a one-click **"AI 异动诊断"** button that immediately triggers Copilot with the triggered drawing details, hit price level, and latest live chart context.
   - Update `DrawingStyleBar.tsx` cleanly (compact popovers, still single-row `<= 36px` height without wrapping) to add: **周期可见性弹窗** and **触线预警开关/配置弹窗**.
+
+## 8. Phase 3A Volume Tools & Price-Action Annotations
+- **Pure Math Engine (`src/lib/chart/volumeProfileMath.ts`, DOM-Free)**:
+  - `computeFixedRangeVolumeProfile(bars, startIndex, endIndex, { rowCount = 24, valueAreaPct = 0.7 })`:
+    - Partition `[minLow, maxHigh]` into `rowCount` price bins; split each bar's volume into buy/sell (`close >= open` vs `close < open`) and distribute proportionally by price-range overlap across intersected bins.
+    - Highest-volume bin = `POC`; greedily expand outward from `POC` adding the larger adjacent bin (above or below) until accumulated volume reaches `valueAreaPct * totalVolume` to obtain `VAH` and `VAL`.
+    - Edge guards: zero volume, single bar, or `maxHigh === minLow` MUST return safely with zero `NaN`.
+  - `computeAnchoredVwap(bars, anchorIndex, { stdevMultipliers = [1, 2] })`:
+    - Typical price `TP = (H + L + C) / 3`; cumulatively compute `cumPV`, `cumVol`, volume-weighted variance (`cumPV2 / cumVol - vwap^2`, clamped `>= 0`), and `vwap ± k * stdev` bands per bar; zero-volume bars safely carry forward the previous valid value.
+- **Caching & Performance**: Cache `proFRVP` / `anchoredVwap` calculations per overlay keyed by `(startIdx, endIdx, barCount, lastClose, lastVolume, rowCount/multipliers)` so crosshair moves return in O(1) without rescanning candles every frame, while live SSE ticks or anchor drags invalidate accurately.
+- **Dynamic Polyline (`pathDrawing`)**: Uses `klinecharts v10.1.1` native `mouseDoubleClickEvent -> overlay.forceComplete()` (with `totalStep: 20`) plus `Enter` key completion via `overrideOverlay({ id, points: committedPoints })` and `Esc` cancellation. Deduplicate near-identical trailing points created by double-click.
+- **Group Isolation, Visibility & Alerts**:
+  - All 6 new tools (`proFRVP`, `anchoredVwap`, `proZoneBox`, `horizontalRay`, `pathDrawing`, `textCallout`) obey `user_overlay` / `ai_overlay` isolation, immutable new `extendData` references on `overrideOverlay`, and zero-loss timeframe visibility persistence.
+  - `proFRVP` (`POC / VAH / VAL`), `anchoredVwap` (current bar VWAP), `proZoneBox` (upper/lower bounds), and `horizontalRay` (target price) MUST integrate into `alertEngine.ts`.
+  - `DrawingToolbar.tsx` groups new tools into compact flyouts (**量价工具** & **标注/推演**, remembering last-used icon); `DrawingStyleBar.tsx` stays single-row (`<= 36px`).
+- **AI Context (`contextSerializer.ts`)**: Concisely inject active visible `proFRVP` (range, POC, VAH, VAL), `anchoredVwap` (cost + % deviation), `proZoneBox` (label + bounds), and `horizontalRay` (target + note) — 1 compact line per drawing.

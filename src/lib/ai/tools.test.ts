@@ -142,6 +142,7 @@ describe('toolRuntime', () => {
     getCandles: vi.fn(() => []),
     startUserDrawing: vi.fn(() => null),
     cancelPendingDrawing: vi.fn(),
+    finishPendingDrawing: vi.fn(() => false),
     setMagnetMode: vi.fn(),
     getSelectedOverlay: vi.fn(() => null),
     selectOverlayById: vi.fn(() => true),

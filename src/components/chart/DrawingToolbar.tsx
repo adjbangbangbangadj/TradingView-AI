@@ -2,16 +2,22 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlignJustify,
   ArrowDownRight,
+  ArrowRightToLine,
   ArrowUpRight,
+  BarChartHorizontal,
+  Box,
   Clock,
   Eraser,
   GitBranch,
   Magnet,
+  MessageSquarePlus,
   Minus,
   MousePointer2,
   MoveUpRight,
+  Route,
   Ruler,
   SlidersHorizontal,
   Slash,
@@ -53,6 +59,18 @@ const HARMONIC_GROUP: ToolDef[] = [
   { id: 'harmonicXABCD', label: '谐波 XABCD 形态 (5 点·自动识别)', shortLabel: 'XABCD 形态', icon: Waypoints },
 ];
 
+const VOLUME_GROUP: ToolDef[] = [
+  { id: 'frvp', label: '固定范围成交量分布 FRVP (2 点)', shortLabel: 'FRVP 筹码分布', icon: BarChartHorizontal },
+  { id: 'avwap', label: '锚定 VWAP (1 点·±1σ/2σ)', shortLabel: '锚定 VWAP', icon: Activity },
+];
+
+const ANNOT_GROUP: ToolDef[] = [
+  { id: 'zoneBox', label: '增强供需区矩形 (2 点·50%中轴)', shortLabel: '供需区矩形', icon: Box },
+  { id: 'hray', label: '水平射线 (1 点向右延伸)', shortLabel: '水平射线', icon: ArrowRightToLine },
+  { id: 'path', label: '路径推演折线 (双击/Enter 完成)', shortLabel: '路径推演', icon: Route },
+  { id: 'callout', label: '文本批注卡片 (2 点)', shortLabel: '文本批注', icon: MessageSquarePlus },
+];
+
 const TRADE_TOOLS: ToolDef[] = [
   { id: 'longPos', label: '多头盈亏比推演箱 (Entry → TP → SL)', icon: ArrowUpRight, accent: 'text-emerald-400' },
   { id: 'shortPos', label: '空头盈亏比推演箱 (Entry → TP → SL)', icon: ArrowDownRight, accent: 'text-rose-400' },
@@ -71,6 +89,8 @@ const MAGNET_TITLE: Record<MagnetMode, string> = {
   strong: '磁铁：强磁铁（强制吸附最近 OHLC，点击关闭）',
 };
 
+type GroupKey = 'fib' | 'harmonic' | 'volume' | 'annot';
+
 export function DrawingToolbar() {
   const activeTool = useChartStore((s) => s.activeDrawingTool);
   const magnetMode = useChartStore((s) => s.magnetMode);
@@ -80,9 +100,13 @@ export function DrawingToolbar() {
   const setActiveTool = useChartStore((s) => s.setActiveDrawingTool);
   const setMagnetMode = useChartStore((s) => s.setMagnetMode);
 
-  const [lastFibTool, setLastFibTool] = useState<DrawingToolId>('fib');
-  const [lastHarmonicTool, setLastHarmonicTool] = useState<DrawingToolId>('harmonicXABCD');
-  const [openMenu, setOpenMenu] = useState<'fib' | 'harmonic' | null>(null);
+  const [lastToolByGroup, setLastToolByGroup] = useState<Record<GroupKey, DrawingToolId>>({
+    fib: 'fib',
+    harmonic: 'harmonicXABCD',
+    volume: 'frvp',
+    annot: 'zoneBox',
+  });
+  const [openMenu, setOpenMenu] = useState<GroupKey | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   const { getController } = useChartController();
@@ -107,8 +131,10 @@ export function DrawingToolbar() {
       setActiveTool('pointer');
       return;
     }
-    if (FIB_GROUP.some((t) => t.id === tool)) setLastFibTool(tool);
-    if (HARMONIC_GROUP.some((t) => t.id === tool)) setLastHarmonicTool(tool);
+    if (FIB_GROUP.some((t) => t.id === tool)) setLastToolByGroup((p) => ({ ...p, fib: tool }));
+    if (HARMONIC_GROUP.some((t) => t.id === tool)) setLastToolByGroup((p) => ({ ...p, harmonic: tool }));
+    if (VOLUME_GROUP.some((t) => t.id === tool)) setLastToolByGroup((p) => ({ ...p, volume: tool }));
+    if (ANNOT_GROUP.some((t) => t.id === tool)) setLastToolByGroup((p) => ({ ...p, annot: tool }));
     setActiveTool(tool);
     ctl.startUserDrawing(tool);
   };
@@ -142,69 +168,60 @@ export function DrawingToolbar() {
     );
   };
 
-  const currentFibDef = FIB_GROUP.find((t) => t.id === lastFibTool) ?? FIB_GROUP[0]!;
-  const FibIcon = currentFibDef.icon;
-  const fibGroupActive = FIB_GROUP.some((t) => t.id === activeTool);
-
-  const currentHarmonicDef = HARMONIC_GROUP.find((t) => t.id === lastHarmonicTool) ?? HARMONIC_GROUP[1]!;
-  const HarmonicIcon = currentHarmonicDef.icon;
-  const harmonicGroupActive = HARMONIC_GROUP.some((t) => t.id === activeTool);
-
-  return (
-    <div
-      ref={toolbarRef}
-      data-testid="drawing-toolbar"
-      className="relative z-30 flex w-10 shrink-0 flex-col items-center gap-0.5 border-r border-slate-800/90 bg-[#111622] py-1.5 text-slate-400"
-    >
-      {BASIC_TOOLS.map(renderToolBtn)}
-
-      <div className="my-1 h-px w-6 shrink-0 bg-slate-800" />
-
-      {/* Fib Flyout Group */}
-      <div className="relative">
+  const renderGroup = (
+    key: GroupKey,
+    items: ToolDef[],
+    groupLabel: string,
+    activeClass: string,
+    idleClass: string,
+  ) => {
+    const curId = lastToolByGroup[key];
+    const cur = items.find((t) => t.id === curId) ?? items[0]!;
+    const Icon = cur.icon;
+    const groupActive = items.some((t) => t.id === activeTool);
+    return (
+      <div className="relative" key={key}>
         <button
           type="button"
           disabled={!ready}
-          onClick={() => handleSelectTool(currentFibDef.id)}
+          onClick={() => handleSelectTool(cur.id)}
           onContextMenu={(e) => {
             e.preventDefault();
-            setOpenMenu((m) => (m === 'fib' ? null : 'fib'));
+            setOpenMenu((m) => (m === key ? null : key));
           }}
-          title={`${currentFibDef.label}（点右下角展开更多斐波那契工具）`}
-          aria-label="斐波那契工具组"
-          data-testid={`draw-tool-${currentFibDef.id}`}
-          data-group-btn="fib"
+          title={`${cur.label}（点右下角展开${groupLabel}菜单）`}
+          aria-label={groupLabel}
+          data-testid={`draw-tool-${cur.id}`}
+          data-group-btn={key}
           className={`flex h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-40 ${
-            fibGroupActive
-              ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60'
-              : 'hover:bg-slate-800/90 hover:text-slate-100'
+            groupActive ? activeClass : idleClass
           }`}
         >
-          <FibIcon className="h-3.5 w-3.5" />
+          <Icon className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           disabled={!ready}
           onClick={(e) => {
             e.stopPropagation();
-            setOpenMenu((m) => (m === 'fib' ? null : 'fib'));
+            setOpenMenu((m) => (m === key ? null : key));
           }}
-          title="展开斐波那契工具菜单"
-          aria-label="展开斐波那契工具菜单"
-          data-testid="draw-group-fib-toggle"
+          title={`展开${groupLabel}菜单`}
+          aria-label={`展开${groupLabel}菜单`}
+          data-testid={`draw-group-${key}-toggle`}
           className="absolute right-0 bottom-0 flex h-2.5 w-2.5 items-center justify-center rounded-br text-[7px] text-slate-400 hover:bg-slate-700 hover:text-white"
         >
           ▸
         </button>
 
-        {openMenu === 'fib' && (
+        {openMenu === key && (
           <div
-            data-testid="draw-group-fib-menu"
+            data-testid={`draw-group-${key}-menu`}
             className="absolute top-0 left-9 z-40 w-44 rounded-md border border-slate-700 bg-[#121826] p-1 shadow-2xl"
           >
-            {FIB_GROUP.map((item) => {
-              const Icon = item.icon;
-              const isCur = item.id === currentFibDef.id;
+            {items.map((item) => {
+              const ItemIcon = item.icon;
+              const isCur = item.id === cur.id;
               return (
                 <button
                   key={item.id}
@@ -217,7 +234,7 @@ export function DrawingToolbar() {
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <ItemIcon className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">{item.shortLabel ?? item.label}</span>
                 </button>
               );
@@ -225,72 +242,49 @@ export function DrawingToolbar() {
           </div>
         )}
       </div>
+    );
+  };
 
-      {/* Harmonic Flyout Group */}
-      <div className="relative">
-        <button
-          type="button"
-          disabled={!ready}
-          onClick={() => handleSelectTool(currentHarmonicDef.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setOpenMenu((m) => (m === 'harmonic' ? null : 'harmonic'));
-          }}
-          title={`${currentHarmonicDef.label}（点右下角展开谐波形态菜单）`}
-          aria-label="谐波形态工具组"
-          data-testid={`draw-tool-${currentHarmonicDef.id}`}
-          data-group-btn="harmonic"
-          className={`flex h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-40 ${
-            harmonicGroupActive
-              ? 'bg-violet-500/25 text-violet-300 ring-1 ring-violet-500/60'
-              : 'text-violet-300/80 hover:bg-slate-800/90 hover:text-violet-200'
-          }`}
-        >
-          <HarmonicIcon className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={!ready}
-          onClick={(e) => {
-            e.stopPropagation();
-            setOpenMenu((m) => (m === 'harmonic' ? null : 'harmonic'));
-          }}
-          title="展开谐波形态菜单"
-          aria-label="展开谐波形态菜单"
-          data-testid="draw-group-harmonic-toggle"
-          className="absolute right-0 bottom-0 flex h-2.5 w-2.5 items-center justify-center rounded-br text-[7px] text-slate-400 hover:bg-slate-700 hover:text-white"
-        >
-          ▸
-        </button>
+  return (
+    <div
+      ref={toolbarRef}
+      data-testid="drawing-toolbar"
+      className="relative z-30 flex w-10 shrink-0 flex-col items-center gap-0.5 border-r border-slate-800/90 bg-[#111622] py-1.5 text-slate-400"
+    >
+      {BASIC_TOOLS.map(renderToolBtn)}
 
-        {openMenu === 'harmonic' && (
-          <div
-            data-testid="draw-group-harmonic-menu"
-            className="absolute top-0 left-9 z-40 w-44 rounded-md border border-slate-700 bg-[#121826] p-1 shadow-2xl"
-          >
-            {HARMONIC_GROUP.map((item) => {
-              const Icon = item.icon;
-              const isCur = item.id === currentHarmonicDef.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`draw-menu-${item.id}`}
-                  onClick={() => handleSelectTool(item.id)}
-                  className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] transition ${
-                    isCur
-                      ? 'bg-violet-500/20 text-violet-200'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{item.shortLabel ?? item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <div className="my-1 h-px w-6 shrink-0 bg-slate-800" />
+
+      {renderGroup(
+        'fib',
+        FIB_GROUP,
+        '斐波那契工具组',
+        'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60',
+        'hover:bg-slate-800/90 hover:text-slate-100',
+      )}
+      {renderGroup(
+        'harmonic',
+        HARMONIC_GROUP,
+        '谐波形态工具组',
+        'bg-violet-500/25 text-violet-300 ring-1 ring-violet-500/60',
+        'text-violet-300/80 hover:bg-slate-800/90 hover:text-violet-200',
+      )}
+      {renderGroup(
+        'volume',
+        VOLUME_GROUP,
+        '量价工具组',
+        'bg-amber-500/25 text-amber-300 ring-1 ring-amber-500/60',
+        'text-amber-300/80 hover:bg-slate-800/90 hover:text-amber-200',
+      )}
+      {renderGroup(
+        'annot',
+        ANNOT_GROUP,
+        '标注/推演工具组',
+        'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/60',
+        'text-slate-300 hover:bg-slate-800/90 hover:text-white',
+      )}
+
+      <div className="my-1 h-px w-6 shrink-0 bg-slate-800" />
 
       {TRADE_TOOLS.map(renderToolBtn)}
 

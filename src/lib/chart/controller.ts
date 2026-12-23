@@ -9,11 +9,17 @@ import {
   EDITABLE_AI_OVERLAY_NAMES,
   HARMONIC_ABCD_OVERLAY,
   HARMONIC_XABCD_OVERLAY,
+  HORIZONTAL_RAY_OVERLAY,
+  ANCHORED_VWAP_OVERLAY,
   MAGNET_MODE_TO_KLINE,
+  PATH_DRAWING_OVERLAY,
   POSITION_PLAN_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
   PRO_FIB_EXTENSION_OVERLAY,
   PRO_FIB_RETRACEMENT_OVERLAY,
+  PRO_FRVP_OVERLAY,
+  PRO_ZONE_BOX_OVERLAY,
+  TEXT_CALLOUT_OVERLAY,
   TOOL_TO_OVERLAY,
   USER_GROUP_ID,
   USER_OVERLAY_NAMES,
@@ -54,6 +60,7 @@ import {
   type PersistedUserDrawing,
 } from './userDrawings';
 import { isDrawingVisibleOnTimeframe } from './visibility';
+import { deduplicatePathPoints } from './volumeProfileMath';
 import { isTimeframeSupported } from '../market/catalog';
 import type { OverlaySummary } from '../ai/contextSerializer';
 import type { CustomIndicatorDef, CustomIndicatorSeriesMap } from '../sandbox/types';
@@ -157,6 +164,7 @@ export interface ChartController {
   // Manual user drawing controls (strictly groupId: 'user_overlay')
   startUserDrawing(tool: Exclude<DrawingToolId, 'pointer'>): string | null;
   cancelPendingDrawing(): void;
+  finishPendingDrawing(): boolean;
   setMagnetMode(mode: MagnetMode): void;
   getSelectedOverlay(): SelectedOverlaySnapshot | null;
   selectOverlayById(id: string): boolean;
@@ -231,7 +239,12 @@ function extractPersistedPoints(o: Overlay): PersistedPoint[] {
 
 function isUserOverlayComplete(o: Overlay): boolean {
   const pts = extractPersistedPoints(o);
-  if (o.name === 'horizontalStraightLine') return pts.length >= 1;
+  if (o.name === 'horizontalStraightLine' || o.name === HORIZONTAL_RAY_OVERLAY || o.name === ANCHORED_VWAP_OVERLAY) {
+    return pts.length >= 1;
+  }
+  if (o.name === PATH_DRAWING_OVERLAY) {
+    return deduplicatePathPoints(pts).length >= 2;
+  }
   if (o.name === HARMONIC_XABCD_OVERLAY) return pts.length >= 5;
   if (o.name === HARMONIC_ABCD_OVERLAY) return pts.length >= 4;
   if (
@@ -240,6 +253,9 @@ function isUserOverlayComplete(o: Overlay): boolean {
     o.name === POSITION_PLAN_OVERLAY
   ) {
     return pts.length >= 3;
+  }
+  if (o.name === PRO_FRVP_OVERLAY || o.name === PRO_ZONE_BOX_OVERLAY || o.name === TEXT_CALLOUT_OVERLAY) {
+    return pts.length >= 2;
   }
   return pts.length >= 2;
 }
@@ -431,8 +447,26 @@ export function createChartController(
   const buildInteractiveCallbacks = (isUserGroup: boolean) => ({
     onDrawEnd: ({ overlay }: { overlay: Overlay }) => {
       if (pendingDrawingId === overlay.id) pendingDrawingId = null;
+      // PathDrawing minimum-point guard + duplicate trailing vertex cleanup (double-click!)
+      if (overlay.name === PATH_DRAWING_OVERLAY) {
+        const cleaned = deduplicatePathPoints(extractPersistedPoints(overlay));
+        if (cleaned.length < 2) {
+          chart.removeOverlay({ id: overlay.id });
+          setSelected(null, true);
+          notify();
+          deps.onDrawingFinished?.();
+          return;
+        }
+        if (cleaned.length !== overlay.points.length) {
+          chart.overrideOverlay({
+            id: overlay.id,
+            points: cleaned.map((p) => ({ timestamp: p.timestamp, value: p.value })),
+          });
+        }
+      }
       setSelected(overlay.id, true);
-      if (isUserGroup) emitUserUpsert(overlay);
+      const latest = chart.getOverlays({ id: overlay.id })[0] ?? overlay;
+      if (isUserGroup) emitUserUpsert(latest);
       else notify();
       deps.onDrawingFinished?.();
     },
@@ -565,6 +599,68 @@ export function createChartController(
     }
     pendingDrawingId = null;
     notify();
+  };
+
+  /** Commit an in-progress dynamic polyline (`pathDrawing`) via Enter key. */
+  const finishPendingDrawing = (): boolean => {
+    if (!pendingDrawingId) return false;
+    const id = pendingDrawingId;
+    const target = chart.getOverlays({ id })[0];
+    if (!target || target.name !== PATH_DRAWING_OVERLAY) return false;
+
+    pendingDrawingId = null;
+
+    // Extract committed points ONLY: in klinecharts v10.1.1 step-drawing mode,
+    // `currentStep` starts at 1 and increments on each click; a hover preview
+    // point sits at index `currentStep - 1` ONLY when `points.length >= currentStep`.
+    const step = target.currentStep;
+    const committedPoints =
+      typeof step === 'number' && step > 0 && target.points.length >= step
+        ? target.points.slice(0, step - 1)
+        : target.points;
+    const rawPts = extractPersistedPoints({ ...target, points: committedPoints });
+    const cleaned = deduplicatePathPoints(rawPts);
+
+    const prevExt = (target.extendData ?? {}) as DrawingExtendData;
+    const cfg = extractConfig(target);
+    const isUser = target.groupId === USER_GROUP_ID;
+
+    // CRITICAL (klinecharts v10.1.1): `overrideOverlay({ points })` sets
+    // `currentStep = -1` WITHOUT moving the overlay out of
+    // `chartStore._progressOverlayInfo`, so starting the next tool silently
+    // deletes it from canvas. Remove it while `isDrawing()` is true so
+    // `_progressOverlayInfo` is cleared, then re-create it as finished.
+    chart.removeOverlay({ id });
+
+    if (cleaned.length < 2) {
+      setSelected(null, true);
+      notify();
+      deps.onDrawingFinished?.();
+      return false;
+    }
+
+    chart.createOverlay({
+      id,
+      name: PATH_DRAWING_OVERLAY,
+      groupId: isUser ? USER_GROUP_ID : AI_GROUP_ID,
+      lock: Boolean(cfg.locked),
+      mode: MAGNET_MODE_TO_KLINE[magnetMode],
+      points: cleaned.map((p) => ({ timestamp: p.timestamp, value: p.value })),
+      styles: buildOverlayStylesFromConfig(cfg),
+      extendData: {
+        ...prevExt,
+        color: cfg.color ?? prevExt.color,
+        config: cloneConfig(cfg),
+      } satisfies DrawingExtendData,
+      ...buildInteractiveCallbacks(isUser),
+    });
+
+    setSelected(id, true);
+    const updated = chart.getOverlays({ id })[0];
+    if (isUser && updated) emitUserUpsert(updated);
+    else notify();
+    deps.onDrawingFinished?.();
+    return true;
   };
 
   return {
@@ -931,6 +1027,8 @@ export function createChartController(
     },
 
     cancelPendingDrawing,
+
+    finishPendingDrawing,
 
     setMagnetMode(mode) {
       magnetMode = mode;

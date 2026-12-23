@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createChartController, type ChartLike } from './controller';
 import {
   AI_GROUP_ID,
+  PATH_DRAWING_OVERLAY,
   POSITION_PLAN_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
   PRO_FIB_EXTENSION_OVERLAY,
@@ -14,6 +15,7 @@ interface FakeOverlay {
   id: string;
   name: string;
   groupId: string;
+  currentStep?: number;
   points: { timestamp?: number; value?: number }[];
   extendData: unknown;
 }
@@ -39,7 +41,8 @@ function makeChart(closes = [100, 101, 102, 103]) {
     createOverlay: vi.fn((v: unknown) => {
       const o = v as Omit<FakeOverlay, 'id'> & { id?: string };
       const id = o.id ?? `ov${++seq}`;
-      overlays.push({ ...o, id, groupId: o.groupId ?? '' });
+      const hasPoints = Array.isArray(o.points) && o.points.length > 0;
+      overlays.push({ ...o, id, groupId: o.groupId ?? '', currentStep: hasPoints ? -1 : 1, points: o.points ?? [] });
       return id;
     }),
     overrideOverlay: vi.fn((patch: Record<string, unknown>) => {
@@ -270,5 +273,73 @@ describe('ChartController', () => {
     );
     expect(count15m).toBe(1);
     expect(raw.getOverlays({ groupId: USER_GROUP_ID }).map((o) => o.id)).toEqual(['u_all']);
+  });
+
+  it('finishPendingDrawing preserves all 3 committed pathDrawing vertices, trims hover tail, and re-creates finished overlay', () => {
+    const { chart, raw } = makeChart([100, 102, 104, 106]);
+    const onUserDrawingUpsert = vi.fn();
+    const onDrawingFinished = vi.fn();
+    const ctl = createChartController(chart, {
+      setTimeframe: vi.fn(),
+      onUserDrawingUpsert,
+      onDrawingFinished,
+    });
+
+    // Case 1: 3 clicks, NO mousemove before Enter -> currentStep = 4, points.length = 3 (keep all 3!)
+    const id1 = ctl.startUserDrawing('path');
+    expect(id1).toBeTruthy();
+    const ov1 = raw.getOverlays({ id: id1! })[0]!;
+    ov1.points = [
+      { timestamp: 0, value: 100 },
+      { timestamp: 1000, value: 104 },
+      { timestamp: 2000, value: 102 },
+    ];
+    ov1.currentStep = 4;
+
+    raw.removeOverlay.mockClear();
+    raw.createOverlay.mockClear();
+    expect(ctl.finishPendingDrawing()).toBe(true);
+    // Must remove first (clears _progressOverlayInfo in klinecharts) then re-create completed
+    expect(raw.removeOverlay).toHaveBeenCalledWith({ id: id1 });
+    expect(raw.createOverlay).toHaveBeenCalledTimes(1);
+    expect(raw.removeOverlay.mock.invocationCallOrder[0]!).toBeLessThan(
+      raw.createOverlay.mock.invocationCallOrder[0]!,
+    );
+    const created1 = raw.getOverlays({ id: id1! })[0]!;
+    expect(created1.name).toBe(PATH_DRAWING_OVERLAY);
+    expect(created1.currentStep).toBe(-1);
+    expect(created1.points).toHaveLength(3);
+    expect(onUserDrawingUpsert).toHaveBeenCalledTimes(1);
+    expect(onDrawingFinished).toHaveBeenCalledTimes(1);
+
+    // Case 2: 3 clicks + mousemove hover preview -> currentStep = 4, points.length = 4 (trim 4th hover point!)
+    const id2 = ctl.startUserDrawing('path');
+    const ov2 = raw.getOverlays({ id: id2! })[0]!;
+    ov2.points = [
+      { timestamp: 0, value: 100 },
+      { timestamp: 1000, value: 104 },
+      { timestamp: 2000, value: 102 },
+      { timestamp: 3000, value: 108 }, // uncommitted hover preview
+    ];
+    ov2.currentStep = 4;
+    expect(ctl.finishPendingDrawing()).toBe(true);
+    expect(raw.getOverlays({ id: id2! })[0]!.points).toEqual([
+      { timestamp: 0, value: 100 },
+      { timestamp: 1000, value: 104 },
+      { timestamp: 2000, value: 102 },
+    ]);
+
+    // Case 3: fewer than 2 valid points -> remove cleanly without persisting
+    onUserDrawingUpsert.mockClear();
+    const id3 = ctl.startUserDrawing('path');
+    const ov3 = raw.getOverlays({ id: id3! })[0]!;
+    ov3.points = [
+      { timestamp: 0, value: 100 },
+      { timestamp: 1000, value: 103 }, // hover preview only
+    ];
+    ov3.currentStep = 2;
+    expect(ctl.finishPendingDrawing()).toBe(false);
+    expect(raw.getOverlays({ id: id3! })).toHaveLength(0);
+    expect(onUserDrawingUpsert).not.toHaveBeenCalled();
   });
 });

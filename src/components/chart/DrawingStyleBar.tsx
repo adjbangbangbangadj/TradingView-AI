@@ -20,14 +20,19 @@ import {
 } from '@/lib/chart/alertEngine';
 import {
   AI_GROUP_ID,
+  ANCHORED_VWAP_OVERLAY,
   DRAWING_PALETTE,
   HARMONIC_ABCD_OVERLAY,
   HARMONIC_XABCD_OVERLAY,
+  HORIZONTAL_RAY_OVERLAY,
   POSITION_PLAN_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
   PRO_FIB_EXTENSION_OVERLAY,
   PRO_FIB_RETRACEMENT_OVERLAY,
   PRO_FIB_TIME_ZONE_OVERLAY,
+  PRO_FRVP_OVERLAY,
+  PRO_ZONE_BOX_OVERLAY,
+  TEXT_CALLOUT_OVERLAY,
 } from '@/lib/chart/constants';
 import type { SelectedOverlaySnapshot } from '@/lib/chart/controller';
 import {
@@ -84,6 +89,10 @@ const ALERT_CAPABLE = new Set([
   PRO_FIB_RETRACEMENT_OVERLAY,
   PRO_FIB_EXTENSION_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
+  PRO_FRVP_OVERLAY,
+  ANCHORED_VWAP_OVERLAY,
+  PRO_ZONE_BOX_OVERLAY,
+  HORIZONTAL_RAY_OVERLAY,
   POSITION_PLAN_OVERLAY,
   HARMONIC_ABCD_OVERLAY,
   HARMONIC_XABCD_OVERLAY,
@@ -104,6 +113,7 @@ export function DrawingStyleBar({
   const [accountDraft, setAccountDraft] = useState('');
   const [riskDraft, setRiskDraft] = useState('');
   const [alertNoteDraft, setAlertNoteDraft] = useState('');
+  const [textDraft, setTextDraft] = useState('');
   const barRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -113,7 +123,15 @@ export function DrawingStyleBar({
       setRiskDraft(String(selected.config.riskPct ?? 1));
     }
     setAlertNoteDraft(selected?.config.alert?.note ?? '');
-  }, [selected?.id, selected?.name, selected?.config.accountSize, selected?.config.riskPct, selected?.config.alert?.note]);
+    setTextDraft(selected?.config.text ?? '');
+  }, [
+    selected?.id,
+    selected?.name,
+    selected?.config.accountSize,
+    selected?.config.riskPct,
+    selected?.config.alert?.note,
+    selected?.config.text,
+  ]);
 
   useEffect(() => {
     if (!openPopover) return;
@@ -134,6 +152,11 @@ export function DrawingStyleBar({
   const isFibExt = selected.name === PRO_FIB_EXTENSION_OVERLAY;
   const isFibCh = selected.name === PRO_FIB_CHANNEL_OVERLAY;
   const isFibTz = selected.name === PRO_FIB_TIME_ZONE_OVERLAY;
+  const isFrvp = selected.name === PRO_FRVP_OVERLAY;
+  const isAvwap = selected.name === ANCHORED_VWAP_OVERLAY;
+  const isZoneBox = selected.name === PRO_ZONE_BOX_OVERLAY;
+  const isHRay = selected.name === HORIZONTAL_RAY_OVERLAY;
+  const isCallout = selected.name === TEXT_CALLOUT_OVERLAY;
   const isFib = isFibRet || isFibExt || isFibCh;
   const isPos = selected.name === POSITION_PLAN_OVERLAY;
   const isAiOverlay = selected.groupId === AI_GROUP_ID;
@@ -451,6 +474,163 @@ export function DrawingStyleBar({
               </div>
             )}
           </div>
+        </>
+      )}
+
+      {/* FRVP controls */}
+      {isFrvp && (
+        <>
+          <div className="h-3.5 w-px bg-slate-700/80" />
+          <label className="flex items-center gap-0.5 text-[10px] text-slate-400">
+            档位
+            <select
+              data-testid="style-frvp-rows"
+              value={cfg.rowCount ?? 24}
+              onChange={(e) => update({ rowCount: Number(e.target.value) })}
+              className="rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono text-[10px] text-slate-200"
+            >
+              {[12, 24, 36, 48].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            data-testid="style-frvp-extend"
+            data-active={cfg.extendRight ? 'true' : 'false'}
+            onClick={() => update({ extendRight: !cfg.extendRight })}
+            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+              cfg.extendRight
+                ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-500/60'
+                : 'border border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            右延
+          </button>
+        </>
+      )}
+
+      {/* Anchored VWAP controls */}
+      {isAvwap && (
+        <>
+          <div className="h-3.5 w-px bg-slate-700/80" />
+          <button
+            type="button"
+            data-testid="style-avwap-bands"
+            data-active={(cfg.showVwapBands ?? true) ? 'true' : 'false'}
+            onClick={() => update({ showVwapBands: !(cfg.showVwapBands ?? true) })}
+            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+              cfg.showVwapBands ?? true
+                ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-500/60'
+                : 'border border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            ±1σ/2σ
+          </button>
+        </>
+      )}
+
+      {/* Pro Zone Box controls */}
+      {isZoneBox && (
+        <>
+          <div className="h-3.5 w-px bg-slate-700/80" />
+          <div className="flex overflow-hidden rounded border border-slate-700">
+            <button
+              type="button"
+              data-testid="style-zone-demand"
+              onClick={() =>
+                update({
+                  zoneSide: 'demand',
+                  color: '#10b981',
+                  text: !cfg.text || cfg.text === '供应区' ? '需求区' : cfg.text,
+                })
+              }
+              className={`px-1.5 py-0.5 text-[10px] font-semibold ${
+                cfg.zoneSide !== 'supply'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              需求
+            </button>
+            <button
+              type="button"
+              data-testid="style-zone-supply"
+              onClick={() =>
+                update({
+                  zoneSide: 'supply',
+                  color: '#f43f5e',
+                  text: !cfg.text || cfg.text === '需求区' ? '供应区' : cfg.text,
+                })
+              }
+              className={`px-1.5 py-0.5 text-[10px] font-semibold ${
+                cfg.zoneSide === 'supply'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              供应
+            </button>
+          </div>
+          <button
+            type="button"
+            data-testid="style-zone-midline"
+            data-active={(cfg.showMidline ?? true) ? 'true' : 'false'}
+            onClick={() => update({ showMidline: !(cfg.showMidline ?? true) })}
+            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              cfg.showMidline ?? true
+                ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/50'
+                : 'border border-slate-700 bg-slate-900 text-slate-400'
+            }`}
+          >
+            中轴
+          </button>
+          <button
+            type="button"
+            data-testid="style-zone-extend"
+            data-active={(cfg.extendRight ?? true) ? 'true' : 'false'}
+            onClick={() => update({ extendRight: !(cfg.extendRight ?? true) })}
+            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              cfg.extendRight ?? true
+                ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-500/60'
+                : 'border border-slate-700 bg-slate-900 text-slate-400'
+            }`}
+          >
+            右延
+          </button>
+          <input
+            type="text"
+            maxLength={24}
+            placeholder="标签"
+            data-testid="style-text-input"
+            value={textDraft}
+            onChange={(e) => {
+              setTextDraft(e.target.value);
+              update({ text: e.target.value });
+            }}
+            className="w-20 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+          />
+        </>
+      )}
+
+      {/* Horizontal Ray / Text Callout inline text editor */}
+      {(isHRay || isCallout) && (
+        <>
+          <div className="h-3.5 w-px bg-slate-700/80" />
+          <input
+            type="text"
+            maxLength={40}
+            placeholder={isCallout ? '输入批注内容…' : '备注 (BOS/止损)…'}
+            data-testid="style-text-input"
+            value={textDraft}
+            onChange={(e) => {
+              setTextDraft(e.target.value);
+              update({ text: e.target.value });
+            }}
+            className="w-28 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+          />
         </>
       )}
 

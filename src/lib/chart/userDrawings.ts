@@ -1,15 +1,21 @@
 import {
+  ANCHORED_VWAP_OVERLAY,
   DEFAULT_ACCOUNT_SIZE,
   DEFAULT_RISK_PCT,
   defaultDrawingConfig,
   HARMONIC_ABCD_OVERLAY,
   HARMONIC_XABCD_OVERLAY,
+  HORIZONTAL_RAY_OVERLAY,
   MEASURE_BOX_OVERLAY,
+  PATH_DRAWING_OVERLAY,
   POSITION_PLAN_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
   PRO_FIB_EXTENSION_OVERLAY,
   PRO_FIB_RETRACEMENT_OVERLAY,
   PRO_FIB_TIME_ZONE_OVERLAY,
+  PRO_FRVP_OVERLAY,
+  PRO_ZONE_BOX_OVERLAY,
+  TEXT_CALLOUT_OVERLAY,
   USER_RECT_OVERLAY,
   type DrawingConfig,
   type RiskSizingDefaults,
@@ -29,6 +35,12 @@ import {
   type PositionPlanMetrics,
 } from './fibonacciMath';
 import { analyzeHarmonicABCD, analyzeHarmonicXABCD } from './harmonicMath';
+import {
+  DEFAULT_FRVP_ROW_COUNT,
+  DEFAULT_FRVP_VALUE_AREA_PCT,
+  getCachedAnchoredVwap,
+  getCachedVolumeProfile,
+} from './volumeProfileMath';
 import type { Candle, MarketType } from '../types';
 
 export const USER_DRAWINGS_STORAGE_KEY = 'ai-chart-studio-drawings-v1';
@@ -72,6 +84,10 @@ export interface UserDrawingDescription {
     przPrice: number;
     ratios: Array<{ label: string; value: number }>;
   };
+  frvpSummary?: { poc: number; vah: number; val: number };
+  avwapSummary?: { price: number; diffPct: number | null };
+  zoneSummary?: { label: string; low: number; high: number; side?: 'demand' | 'supply' };
+  rayNote?: string;
   positionPlan?: PositionPlanMetrics;
   measureStats?: { priceDiffPct: number | null; barCount: number; durationMs: number };
   rangeBounds?: { low: number; high: number; spanPct: number };
@@ -413,6 +429,12 @@ const KIND_LABELS: Record<UserOverlayKind, string> = {
   [PRO_FIB_TIME_ZONE_OVERLAY]: '斐波那契时间周期',
   [HARMONIC_ABCD_OVERLAY]: '谐波 ABCD',
   [HARMONIC_XABCD_OVERLAY]: '谐波 XABCD',
+  [PRO_FRVP_OVERLAY]: '固定范围成交量分布',
+  [ANCHORED_VWAP_OVERLAY]: '锚定VWAP',
+  [PRO_ZONE_BOX_OVERLAY]: '增强供需区',
+  [HORIZONTAL_RAY_OVERLAY]: '水平射线',
+  [PATH_DRAWING_OVERLAY]: '路径推演',
+  [TEXT_CALLOUT_OVERLAY]: '文本批注',
   [POSITION_PLAN_OVERLAY]: '盈亏比推演箱',
   [MEASURE_BOX_OVERLAY]: '价格时间测量尺',
 };
@@ -520,6 +542,48 @@ export function describeUserDrawing(
         ratios: res.ratios.map((r) => ({ label: r.label, value: r.value })),
       };
     }
+  } else if (drawing.name === PRO_FRVP_OVERLAY && p1 && p2 && bars.length > 0) {
+    const i0 = resolveAnchorBarIndex(p1, bars, { allowExtrapolateFromIndex: false });
+    const i1 = resolveAnchorBarIndex(p2, bars, { allowExtrapolateFromIndex: false });
+    if (i0 !== null && i1 !== null) {
+      const prof = getCachedVolumeProfile(drawing.id, bars, i0, i1, {
+        rowCount: cfg?.rowCount ?? DEFAULT_FRVP_ROW_COUNT,
+        valueAreaPct: cfg?.valueAreaPct ?? DEFAULT_FRVP_VALUE_AREA_PCT,
+      });
+      if (prof.valid) {
+        base.frvpSummary = {
+          poc: prof.pocPrice,
+          vah: prof.vahPrice,
+          val: prof.valPrice,
+        };
+      }
+    }
+  } else if (drawing.name === ANCHORED_VWAP_OVERLAY && p1 && bars.length > 0) {
+    const idx = resolveAnchorBarIndex(p1, bars, { allowExtrapolateFromIndex: false });
+    if (idx !== null) {
+      const series = getCachedAnchoredVwap(drawing.id, bars, idx, {
+        stdevMultipliers: cfg?.vwapMultipliers ?? [1, 2],
+      });
+      const tail = series.at(-1);
+      if (tail && Number.isFinite(tail.vwap) && tail.vwap > 0) {
+        const diffPct =
+          latestCandle && Number.isFinite(latestCandle.close) && latestCandle.close > 0
+            ? Number((((latestCandle.close - tail.vwap) / tail.vwap) * 100).toFixed(2))
+            : null;
+        base.avwapSummary = { price: tail.vwap, diffPct };
+      }
+    }
+  } else if (drawing.name === PRO_ZONE_BOX_OVERLAY && p1 && p2) {
+    const low = Math.min(p1.value, p2.value);
+    const high = Math.max(p1.value, p2.value);
+    base.zoneSummary = {
+      label: (cfg?.text ?? '').trim() || (cfg?.zoneSide === 'supply' ? '供应区' : '需求区'),
+      low,
+      high,
+      side: cfg?.zoneSide,
+    };
+  } else if (drawing.name === HORIZONTAL_RAY_OVERLAY && p1) {
+    base.rayNote = (cfg?.text ?? '').trim() || undefined;
   } else if (drawing.name === POSITION_PLAN_OVERLAY && p1 && p2 && p3) {
     const side = cfg?.side ?? (p2.value < p1.value ? 'short' : 'long');
     base.positionPlan = computePositionPlan({

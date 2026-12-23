@@ -5,9 +5,13 @@ import {
   resolveAlertTargets,
 } from './alertEngine';
 import {
+  ANCHORED_VWAP_OVERLAY,
   HARMONIC_XABCD_OVERLAY,
+  HORIZONTAL_RAY_OVERLAY,
   POSITION_PLAN_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
+  PRO_FRVP_OVERLAY,
+  PRO_ZONE_BOX_OVERLAY,
 } from './constants';
 import type { PersistedUserDrawing } from './userDrawings';
 import type { Candle } from '../types';
@@ -192,5 +196,63 @@ describe('evaluateDrawingAlerts', () => {
       ],
     };
     expect(resolveAlertTargets(badChannel, candles, 19, 1_200_000)).toEqual([]);
+  });
+
+  it('resolves alert targets for proFRVP, anchoredVwap, proZoneBox, and horizontalRay', () => {
+    const frvp: PersistedUserDrawing = {
+      id: 'frvp1',
+      name: PRO_FRVP_OVERLAY,
+      points: [
+        { timestamp: candles[2]!.timestamp, value: 102 },
+        { timestamp: candles[12]!.timestamp, value: 112 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const frvpTargets = resolveAlertTargets(frvp, candles, 19, candles[19]!.timestamp);
+    expect(frvpTargets.map((t) => t.label)).toEqual(['FRVP POC', 'FRVP VAH', 'FRVP VAL']);
+
+    const avwap: PersistedUserDrawing = {
+      id: 'av1',
+      name: ANCHORED_VWAP_OVERLAY,
+      points: [{ timestamp: candles[0]!.timestamp, value: 100 }],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const avTargets = resolveAlertTargets(avwap, candles, 19, candles[19]!.timestamp);
+    expect(avTargets).toHaveLength(1);
+    expect(avTargets[0]!.label).toBe('AVWAP');
+    expect(avTargets[0]!.price).toBeGreaterThan(100);
+
+    const zone: PersistedUserDrawing = {
+      id: 'z1',
+      name: PRO_ZONE_BOX_OVERLAY,
+      points: [
+        { timestamp: candles[5]!.timestamp, value: 100 },
+        { timestamp: candles[10]!.timestamp, value: 108 },
+      ],
+      config: { text: '4H需求' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    expect(resolveAlertTargets(zone, candles, 19, candles[19]!.timestamp)).toEqual([
+      { label: '4H需求 上沿', price: 108 },
+      { label: '4H需求 下沿', price: 100 },
+    ]);
+
+    const hray: PersistedUserDrawing = {
+      id: 'hr1',
+      name: HORIZONTAL_RAY_OVERLAY,
+      points: [{ timestamp: candles[10]!.timestamp, value: 115 }],
+      config: { text: 'BOS' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    // Before ray start timestamp -> skipped
+    expect(resolveAlertTargets(hray, candles, 5, candles[5]!.timestamp)).toEqual([]);
+    // After ray start timestamp -> active
+    expect(resolveAlertTargets(hray, candles, 19, candles[19]!.timestamp)).toEqual([
+      { label: 'BOS', price: 115 },
+    ]);
   });
 });

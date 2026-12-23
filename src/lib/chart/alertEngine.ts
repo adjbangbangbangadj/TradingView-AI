@@ -5,12 +5,16 @@
  */
 
 import {
+  ANCHORED_VWAP_OVERLAY,
   HARMONIC_ABCD_OVERLAY,
   HARMONIC_XABCD_OVERLAY,
+  HORIZONTAL_RAY_OVERLAY,
   POSITION_PLAN_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
   PRO_FIB_EXTENSION_OVERLAY,
   PRO_FIB_RETRACEMENT_OVERLAY,
+  PRO_FRVP_OVERLAY,
+  PRO_ZONE_BOX_OVERLAY,
   USER_RECT_OVERLAY,
   type UserOverlayKind,
 } from './constants';
@@ -20,6 +24,12 @@ import {
   computeFibRetracement,
   resolveAnchorBarIndex,
 } from './fibonacciMath';
+import {
+  DEFAULT_FRVP_ROW_COUNT,
+  DEFAULT_FRVP_VALUE_AREA_PCT,
+  getCachedAnchoredVwap,
+  getCachedVolumeProfile,
+} from './volumeProfileMath';
 import type { PersistedPoint, PersistedUserDrawing } from './userDrawings';
 import type { Candle } from '../types';
 
@@ -234,6 +244,55 @@ export function resolveAlertTargets(
       return p4 && Number.isFinite(p4.value) && p4.value > 0
         ? [{ label: '谐波 D/PRZ', price: p4.value }]
         : [];
+    }
+
+    case PRO_FRVP_OVERLAY: {
+      if (!p0 || !p1 || candles.length === 0) return [];
+      const i0 = resolveAnchorBarIndex(p0, candles, { allowExtrapolateFromIndex: false });
+      const i1 = resolveAnchorBarIndex(p1, candles, { allowExtrapolateFromIndex: false });
+      if (i0 === null || i1 === null) return [];
+      const prof = getCachedVolumeProfile(drawing.id, candles, i0, i1, {
+        rowCount: cfg?.rowCount ?? DEFAULT_FRVP_ROW_COUNT,
+        valueAreaPct: cfg?.valueAreaPct ?? DEFAULT_FRVP_VALUE_AREA_PCT,
+      });
+      if (!prof.valid) return [];
+      const out: AlertTargetLevel[] = [];
+      if (prof.pocPrice > 0) out.push({ label: 'FRVP POC', price: prof.pocPrice });
+      if (prof.vahPrice > 0) out.push({ label: 'FRVP VAH', price: prof.vahPrice });
+      if (prof.valPrice > 0) out.push({ label: 'FRVP VAL', price: prof.valPrice });
+      return out;
+    }
+
+    case ANCHORED_VWAP_OVERLAY: {
+      if (!p0 || candles.length === 0) return [];
+      const anchorIdx = resolveAnchorBarIndex(p0, candles, { allowExtrapolateFromIndex: false });
+      if (anchorIdx === null) return [];
+      const series = getCachedAnchoredVwap(drawing.id, candles, anchorIdx, {
+        stdevMultipliers: cfg?.vwapMultipliers ?? [1, 2],
+      });
+      const tail = series.at(-1);
+      return tail && Number.isFinite(tail.vwap) && tail.vwap > 0
+        ? [{ label: 'AVWAP', price: tail.vwap }]
+        : [];
+    }
+
+    case PRO_ZONE_BOX_OVERLAY: {
+      if (!p0 || !p1) return [];
+      const hi = Math.max(p0.value, p1.value);
+      const lo = Math.min(p0.value, p1.value);
+      const label = (cfg?.text ?? '').trim();
+      const prefix = label ? `${label} ` : '供需区 ';
+      const out: AlertTargetLevel[] = [];
+      if (Number.isFinite(hi) && hi > 0) out.push({ label: `${prefix}上沿`, price: hi });
+      if (Number.isFinite(lo) && lo > 0 && lo !== hi) out.push({ label: `${prefix}下沿`, price: lo });
+      return out;
+    }
+
+    case HORIZONTAL_RAY_OVERLAY: {
+      if (!p0 || !Number.isFinite(p0.value) || p0.value <= 0) return [];
+      if (currentBarTs < p0.timestamp) return [];
+      const note = (cfg?.text ?? '').trim();
+      return [{ label: note || '水平射线', price: p0.value }];
     }
 
     default:

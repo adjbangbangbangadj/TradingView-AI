@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ANCHORED_VWAP_OVERLAY,
   HARMONIC_XABCD_OVERLAY,
+  HORIZONTAL_RAY_OVERLAY,
   POSITION_PLAN_OVERLAY,
   PRO_FIB_CHANNEL_OVERLAY,
   PRO_FIB_EXTENSION_OVERLAY,
   PRO_FIB_RETRACEMENT_OVERLAY,
+  PRO_FRVP_OVERLAY,
+  PRO_ZONE_BOX_OVERLAY,
 } from '../chart/constants';
 import { buildChartContext, candlesToCsv, fmt, serializeContext } from './contextSerializer';
 import type { Candle } from '../types';
@@ -164,5 +168,62 @@ describe('buildChartContext / serializeContext', () => {
     expect(text).toContain('斐波那契通道');
     expect(text).toContain('看涨 Gartley');
     expect(text).toContain('PRZ=121.4');
+  });
+
+  it('serializes Phase 3A proFRVP, anchoredVwap, proZoneBox, and horizontalRay concisely', () => {
+    const ctx3 = buildChartContext({
+      symbol: 'BTCUSDT',
+      timeframe: '15m',
+      candles,
+      overlays: [],
+      userDrawings: [
+        {
+          id: 'frvp_c',
+          name: PRO_FRVP_OVERLAY,
+          points: [
+            { timestamp: candles[120]!.timestamp, value: 29800 },
+            { timestamp: candles[180]!.timestamp, value: 30600 },
+          ],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'av_c',
+          name: ANCHORED_VWAP_OVERLAY,
+          points: [{ timestamp: candles[150]!.timestamp, value: 30000 }],
+          createdAt: 2,
+          updatedAt: 2,
+        },
+        {
+          id: 'zb_c',
+          name: PRO_ZONE_BOX_OVERLAY,
+          points: [
+            { timestamp: candles[160]!.timestamp, value: 29900 },
+            { timestamp: candles[170]!.timestamp, value: 30200 },
+          ],
+          config: { text: '4H需求区', zoneSide: 'demand' },
+          createdAt: 3,
+          updatedAt: 3,
+        },
+        {
+          id: 'hr_c',
+          name: HORIZONTAL_RAY_OVERLAY,
+          points: [{ timestamp: candles[165]!.timestamp, value: 30500 }],
+          config: { text: 'BOS突破位' },
+          createdAt: 4,
+          updatedAt: 4,
+        },
+      ],
+      priceChange24hPct: 0.5,
+    });
+    const text = serializeContext(ctx3);
+    expect(text).toContain('固定范围成交量分布');
+    expect(text).toContain('POC=');
+    expect(text).toContain('VAH=');
+    expect(text).toContain('VAL=');
+    expect(text).toContain('锚定VWAP');
+    expect(text).toContain('成本=');
+    expect(text).toContain('4H需求区');
+    expect(text).toContain('BOS突破位');
   });
 });
