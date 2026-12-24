@@ -54,13 +54,14 @@ import {
   type ToolReceipt,
 } from './priceGuard';
 import {
+  clonePersistedDrawing,
   loadRiskDefaults,
   saveRiskDefaults,
   type PersistedPoint,
   type PersistedUserDrawing,
 } from './userDrawings';
 import { isDrawingVisibleOnTimeframe } from './visibility';
-import { deduplicatePathPoints } from './volumeProfileMath';
+import { clearVolumeProfileCaches, deduplicatePathPoints } from './volumeProfileMath';
 import { isTimeframeSupported } from '../market/catalog';
 import type { OverlaySummary } from '../ai/contextSerializer';
 import type { CustomIndicatorDef, CustomIndicatorSeriesMap } from '../sandbox/types';
@@ -144,6 +145,7 @@ export interface SelectedOverlaySnapshot {
   points: PersistedPoint[];
   config: DrawingConfig;
   locked: boolean;
+  hidden: boolean;
   label?: string;
 }
 
@@ -159,21 +161,31 @@ export interface ChartController {
   hasIndicator(name: IndicatorName): boolean;
   switchTimeframe(a: { timeframe: Timeframe }): Promise<ToolReceipt>;
   clearAiDrawings(): ToolReceipt;
+  removeAiOverlayById(id: string): ToolReceipt;
   listOverlays(): OverlaySummary[];
   getCandles(): Candle[];
   // Manual user drawing controls (strictly groupId: 'user_overlay')
   startUserDrawing(tool: Exclude<DrawingToolId, 'pointer'>): string | null;
   cancelPendingDrawing(): void;
   finishPendingDrawing(): boolean;
+  clearSelection(): void;
   setMagnetMode(mode: MagnetMode): void;
   getSelectedOverlay(): SelectedOverlaySnapshot | null;
   selectOverlayById(id: string): boolean;
   updateOverlayConfig(id: string, patch: Partial<DrawingConfig>): boolean;
+  updateOverlayPoints(id: string, points: readonly PersistedPoint[]): ToolReceipt;
+  cloneOverlay(id: string, options?: { offsetPrice?: number; offsetTimeMs?: number }): ToolReceipt;
+  setOverlayHidden(id: string, hidden: boolean): boolean;
+  setOverlayLocked(id: string, locked: boolean): boolean;
+  setOverlayName(id: string, name: string): boolean;
   promoteAiOverlayToUser(id: string): ToolReceipt;
-  deleteSelectedUserOverlay(): ToolReceipt;
+  deleteSelectedUserOverlay(options?: { force?: boolean }): ToolReceipt;
+  deleteUserOverlayById(id: string, options?: { force?: boolean }): ToolReceipt;
+  deleteUserOverlaysByIds(ids: readonly string[]): ToolReceipt;
   clearUserDrawings(): ToolReceipt;
   listUserDrawings(): PersistedUserDrawing[];
   restoreUserDrawings(drawings: readonly PersistedUserDrawing[], activeTimeframe?: Timeframe): number;
+  applySnapshot(drawings: readonly PersistedUserDrawing[], activeTimeframe?: Timeframe): number;
   // Custom indicator Worker-to-Cache & Backtest overlay controls (Milestone 4)
   mountCustomIndicator(def: CustomIndicatorDef, seriesByTs: CustomIndicatorSeriesMap): ToolReceipt;
   refreshCustomIndicator(def: CustomIndicatorDef, seriesByTs: CustomIndicatorSeriesMap): boolean;
@@ -338,16 +350,22 @@ export function createChartController(
     onUserDrawingsChange?: (drawings: PersistedUserDrawing[]) => void;
     /** Zero-loss patch callbacks (Store-as-Source-of-Truth) */
     onUserDrawingUpsert?: (drawing: PersistedUserDrawing) => void;
+    onUserDrawingsBatchUpsert?: (drawings: PersistedUserDrawing[]) => void;
     onUserDrawingRemove?: (id: string) => void;
+    onUserDrawingsBatchRemove?: (ids: string[]) => void;
     onUserDrawingsClearAll?: () => void;
     onSelectionChange?: (id: string | null, snapshot: SelectedOverlaySnapshot | null) => void;
-    onDrawingFinished?: () => void;
+    onDrawingFinished?: (finishedTool?: Exclude<DrawingToolId, 'pointer'> | null) => void;
+    onRequestEditCoordinates?: (id: string) => void;
+    isCloneModifierPressed?: () => boolean;
     registerCustomIndicator?: (def: CustomIndicatorDef) => string;
   },
 ): ChartController {
   let magnetMode: MagnetMode = 'off';
   let pendingDrawingId: string | null = null;
+  let lastStartedTool: Exclude<DrawingToolId, 'pointer'> | null = null;
   let selectedOverlayId: string | null = null;
+  let pendingDragClone: { sourceId: string; snapshot: PersistedUserDrawing } | null = null;
 
   const notify = () => deps.onChange?.();
 
@@ -380,6 +398,7 @@ export function createChartController(
       points: extractPersistedPoints(o),
       config: cfg,
       locked: Boolean(o.lock ?? cfg.locked),
+      hidden: Boolean(cfg.hidden),
       label: ext.label,
     };
   };
@@ -415,9 +434,36 @@ export function createChartController(
     notify();
   };
 
+  const emitUserBatchUpsert = (records: PersistedUserDrawing[]) => {
+    if (records.length === 0) {
+      notify();
+      return;
+    }
+    if (deps.onUserDrawingsBatchUpsert) {
+      deps.onUserDrawingsBatchUpsert(records);
+    } else if (deps.onUserDrawingUpsert) {
+      for (const r of records) deps.onUserDrawingUpsert(r);
+    } else if (deps.onUserDrawingsChange) {
+      deps.onUserDrawingsChange(listUserDrawings());
+    }
+    notify();
+  };
+
   const emitUserRemove = (id: string) => {
     if (deps.onUserDrawingRemove) {
       deps.onUserDrawingRemove(id);
+    } else if (deps.onUserDrawingsChange) {
+      deps.onUserDrawingsChange(listUserDrawings());
+    }
+    notify();
+  };
+
+  const emitUserBatchRemove = (ids: string[]) => {
+    if (ids.length === 0) return;
+    if (deps.onUserDrawingsBatchRemove) {
+      deps.onUserDrawingsBatchRemove(ids);
+    } else if (deps.onUserDrawingRemove) {
+      for (const id of ids) deps.onUserDrawingRemove(id);
     } else if (deps.onUserDrawingsChange) {
       deps.onUserDrawingsChange(listUserDrawings());
     }
@@ -444,8 +490,39 @@ export function createChartController(
     emitSelection(id);
   };
 
+  const mountPersistedOverlay = (rec: PersistedUserDrawing) => {
+    const fallbackSide =
+      rec.name === POSITION_PLAN_OVERLAY
+        ? rec.config?.side ?? ((rec.points[1]?.value ?? 0) < (rec.points[0]?.value ?? 0) ? 'short' : 'long')
+        : undefined;
+    const cfg = cloneConfig({
+      ...defaultDrawingConfig(rec.name, fallbackSide),
+      ...(rec.config ?? {}),
+    });
+    return firstId(
+      chart.createOverlay({
+        id: rec.id,
+        name: rec.name,
+        groupId: USER_GROUP_ID,
+        lock: Boolean(cfg.locked),
+        visible: !cfg.hidden,
+        mode: MAGNET_MODE_TO_KLINE[magnetMode],
+        points: rec.points.map((p) => ({ timestamp: p.timestamp, value: p.value })),
+        styles: buildOverlayStylesFromConfig(cfg),
+        extendData: {
+          createdAt: rec.createdAt,
+          label: cfg.name,
+          color: cfg.color,
+          config: cfg,
+        } satisfies DrawingExtendData,
+        ...buildInteractiveCallbacks(true),
+      }),
+    );
+  };
+
   const buildInteractiveCallbacks = (isUserGroup: boolean) => ({
     onDrawEnd: ({ overlay }: { overlay: Overlay }) => {
+      const finishedTool = pendingDrawingId === overlay.id ? lastStartedTool : null;
       if (pendingDrawingId === overlay.id) pendingDrawingId = null;
       // PathDrawing minimum-point guard + duplicate trailing vertex cleanup (double-click!)
       if (overlay.name === PATH_DRAWING_OVERLAY) {
@@ -454,7 +531,7 @@ export function createChartController(
           chart.removeOverlay({ id: overlay.id });
           setSelected(null, true);
           notify();
-          deps.onDrawingFinished?.();
+          deps.onDrawingFinished?.(null);
           return;
         }
         if (cleaned.length !== overlay.points.length) {
@@ -468,14 +545,49 @@ export function createChartController(
       const latest = chart.getOverlays({ id: overlay.id })[0] ?? overlay;
       if (isUserGroup) emitUserUpsert(latest);
       else notify();
-      deps.onDrawingFinished?.();
+      deps.onDrawingFinished?.(isUserGroup ? finishedTool : null);
+    },
+    onPressedMoveStart: ({ overlay }: { overlay: Overlay }) => {
+      if (
+        isUserGroup &&
+        deps.isCloneModifierPressed?.() &&
+        !overlay.lock &&
+        USER_OVERLAY_NAMES.has(overlay.name) &&
+        isUserOverlayComplete(overlay)
+      ) {
+        pendingDragClone = {
+          sourceId: overlay.id,
+          snapshot: toPersistedRecord(overlay),
+        };
+      } else {
+        pendingDragClone = null;
+      }
     },
     onPressedMoveEnd: ({ overlay }: { overlay: Overlay }) => {
       if (selectedOverlayId === overlay.id) {
         setSelected(overlay.id, true);
       }
+      if (isUserGroup && pendingDragClone && pendingDragClone.sourceId === overlay.id) {
+        const preDrag = pendingDragClone.snapshot;
+        pendingDragClone = null;
+        const cloneRec = clonePersistedDrawing(preDrag);
+        mountPersistedOverlay(cloneRec);
+        emitUserBatchUpsert([toPersistedRecord(overlay), cloneRec]);
+        return;
+      }
+      pendingDragClone = null;
       if (isUserGroup) emitUserUpsert(overlay);
       else notify();
+    },
+    onDoubleClick: ({ overlay }: { overlay: Overlay }) => {
+      if (
+        (typeof overlay.currentStep !== 'number' || overlay.currentStep < 0) &&
+        (overlay.groupId === USER_GROUP_ID ||
+          (overlay.groupId === AI_GROUP_ID && EDITABLE_AI_OVERLAY_NAMES.has(overlay.name)))
+      ) {
+        setSelected(overlay.id, true);
+        deps.onRequestEditCoordinates?.(overlay.id);
+      }
     },
     onSelected: ({ overlay }: { overlay: Overlay }) => {
       if (
@@ -659,7 +771,7 @@ export function createChartController(
     const updated = chart.getOverlays({ id })[0];
     if (isUser && updated) emitUserUpsert(updated);
     else notify();
-    deps.onDrawingFinished?.();
+    deps.onDrawingFinished?.(isUser ? lastStartedTool : null);
     return true;
   };
 
@@ -991,6 +1103,15 @@ export function createChartController(
       return { ok: true, message: `Removed ${count} AI overlay(s)` };
     },
 
+    removeAiOverlayById(id) {
+      const target = chart.getOverlays({ id, groupId: AI_GROUP_ID })[0];
+      if (!target) return { ok: false, reason: 'AI overlay not found.' };
+      if (selectedOverlayId === id) setSelected(null, true);
+      chart.removeOverlay({ id });
+      notify();
+      return { ok: true, message: 'Removed AI overlay.' };
+    },
+
     listOverlays() {
       return chart
         .getOverlays()
@@ -1004,6 +1125,7 @@ export function createChartController(
 
     startUserDrawing(tool) {
       cancelPendingDrawing();
+      lastStartedTool = tool;
       const overlayName = TOOL_TO_OVERLAY[tool];
       const side: PositionSide | undefined =
         tool === 'longPos' ? 'long' : tool === 'shortPos' ? 'short' : undefined;
@@ -1029,6 +1151,10 @@ export function createChartController(
     cancelPendingDrawing,
 
     finishPendingDrawing,
+
+    clearSelection() {
+      setSelected(null, true);
+    },
 
     setMagnetMode(mode) {
       magnetMode = mode;
@@ -1112,6 +1238,7 @@ export function createChartController(
       const ok = chart.overrideOverlay({
         id,
         lock: Boolean(nextCfg.locked),
+        visible: !nextCfg.hidden,
         styles: buildOverlayStylesFromConfig(nextCfg),
         extendData: nextExtendData,
         ...(nextPoints ? { points: nextPoints } : {}),
@@ -1120,7 +1247,8 @@ export function createChartController(
       const updatedTarget = chart.getOverlays({ id })[0] ?? target;
       const activeTf = deps.getContextMeta?.().timeframe;
 
-      // If user hid this drawing on the active timeframe, unmount it from canvas while keeping it in storage!
+      // If user hid this drawing on the active timeframe (visibility rules or manual eye toggle),
+      // unmount or hide cleanly while keeping it intact in storage!
       if (
         isUser &&
         activeTf &&
@@ -1144,6 +1272,135 @@ export function createChartController(
       } else {
         notify();
       }
+      return ok;
+    },
+
+    updateOverlayPoints(id, points) {
+      const target = chart.getOverlays({ id })[0];
+      if (!target) return { ok: false, reason: '画线对象不存在。' };
+      const isUser = target.groupId === USER_GROUP_ID;
+      const isEditableAi = target.groupId === AI_GROUP_ID && EDITABLE_AI_OVERLAY_NAMES.has(target.name);
+      if (!isUser && !isEditableAi) {
+        return { ok: false, reason: '该画线不支持修改坐标。' };
+      }
+      if (points.length === 0) return { ok: false, reason: '至少需要 1 个有效锚点。' };
+      for (const p of points) {
+        if (!Number.isFinite(p.value) || p.value <= 0) {
+          return { ok: false, reason: '价格必须为大于 0 的有限数值。' };
+        }
+        if (!Number.isFinite(p.timestamp)) {
+          return { ok: false, reason: '时间戳无效。' };
+        }
+      }
+      const cfg = extractConfig(target);
+      if (target.name === POSITION_PLAN_OVERLAY) {
+        if (points.length < 3) return { ok: false, reason: '盈亏比推演箱需要 Entry / TP / SL 三个锚点。' };
+        const side = cfg.side ?? 'long';
+        const entry = points[0]!.value;
+        const tp = points[1]!.value;
+        const sl = points[2]!.value;
+        if (side === 'long' && !(sl < entry && entry < tp)) {
+          return { ok: false, reason: '多头计划必须满足：止损价 < 入场价 < 止盈价。' };
+        }
+        if (side === 'short' && !(tp < entry && entry < sl)) {
+          return { ok: false, reason: '空头计划必须满足：止盈价 < 入场价 < 止损价。' };
+        }
+      }
+      if (target.name === PRO_FIB_CHANNEL_OVERLAY && points.length >= 2) {
+        if (points[0]!.timestamp === points[1]!.timestamp) {
+          return { ok: false, reason: '斐波那契通道的 A 点与 B 点时间不能完全相同。' };
+        }
+      }
+
+      const prevExt = (target.extendData ?? {}) as DrawingExtendData;
+      const nextExtendData: DrawingExtendData = {
+        ...prevExt,
+        config: cloneConfig(cfg),
+      };
+
+      if (target.name === PRO_FRVP_OVERLAY || target.name === ANCHORED_VWAP_OVERLAY) {
+        clearVolumeProfileCaches();
+      }
+
+      chart.overrideOverlay({
+        id,
+        points: points.map((p) => ({ timestamp: p.timestamp, value: p.value })),
+        extendData: nextExtendData,
+      });
+
+      const updated = chart.getOverlays({ id })[0] ?? target;
+      if (selectedOverlayId === id) setSelected(id, true);
+      if (isUser) emitUserUpsert(updated);
+      else notify();
+      return { ok: true, overlayId: id, message: '坐标已更新' };
+    },
+
+    cloneOverlay(id, options) {
+      const target = chart.getOverlays({ id })[0];
+      if (!target || target.groupId !== USER_GROUP_ID || !USER_OVERLAY_NAMES.has(target.name)) {
+        return { ok: false, reason: '仅支持克隆我的手绘线。' };
+      }
+      const ref = priceRef();
+      const span =
+        Number.isFinite(ref.visibleHigh) && Number.isFinite(ref.visibleLow) && ref.visibleHigh > ref.visibleLow
+          ? ref.visibleHigh - ref.visibleLow
+          : Math.abs(target.points[0]?.value ?? 100) * 0.05;
+      const barMs = estimateBarIntervalMs(chart.getDataList());
+      const srcRec = toPersistedRecord(target);
+      const cloneRec = clonePersistedDrawing(srcRec, {
+        offsetPrice: options?.offsetPrice ?? span * 0.025,
+        offsetTimeMs: options?.offsetTimeMs ?? barMs * 2,
+      });
+      const newId = mountPersistedOverlay(cloneRec);
+      if (!newId) return { ok: false, reason: '克隆画线失败。' };
+      setSelected(newId, true);
+      const mounted = chart.getOverlays({ id: newId })[0];
+      if (mounted) emitUserUpsert(mounted);
+      else notify();
+      return { ok: true, overlayId: newId, message: '已克隆画线' };
+    },
+
+    setOverlayHidden(id, hidden) {
+      const target = chart.getOverlays({ id })[0];
+      if (!target) return false;
+      if (target.groupId === AI_GROUP_ID) {
+        chart.overrideOverlay({ id, visible: !hidden });
+        notify();
+        return true;
+      }
+      return Boolean(this.updateOverlayConfig(id, { hidden }));
+    },
+
+    setOverlayLocked(id, locked) {
+      const target = chart.getOverlays({ id })[0];
+      if (!target) return false;
+      if (target.groupId === AI_GROUP_ID && !EDITABLE_AI_OVERLAY_NAMES.has(target.name)) {
+        chart.overrideOverlay({ id, lock: locked });
+        notify();
+        return true;
+      }
+      return Boolean(this.updateOverlayConfig(id, { locked }));
+    },
+
+    setOverlayName(id, name) {
+      const target = chart.getOverlays({ id })[0];
+      if (!target) return false;
+      const trimmed = name.trim();
+      const prevExt = (target.extendData ?? {}) as DrawingExtendData;
+      const cfg = extractConfig(target);
+      const nextCfg = cloneConfig({ ...cfg, name: trimmed || undefined });
+      const ok = chart.overrideOverlay({
+        id,
+        extendData: {
+          ...prevExt,
+          label: trimmed || undefined,
+          config: nextCfg,
+        } satisfies DrawingExtendData,
+      });
+      const updated = chart.getOverlays({ id })[0] ?? target;
+      if (selectedOverlayId === id) setSelected(id, true);
+      if (target.groupId === USER_GROUP_ID) emitUserUpsert(updated);
+      else notify();
       return ok;
     },
 
@@ -1186,7 +1443,7 @@ export function createChartController(
       return { ok: true, overlayId: newId, message: '已转为我的画线并持久化保存' };
     },
 
-    deleteSelectedUserOverlay() {
+    deleteSelectedUserOverlay(options) {
       if (!selectedOverlayId) return { ok: false, reason: 'No drawing selected.' };
       const target = chart.getOverlays({ id: selectedOverlayId })[0];
       if (!target) {
@@ -1198,12 +1455,60 @@ export function createChartController(
       if (!isUser && !isEditableAi) {
         return { ok: false, reason: 'Selected overlay cannot be deleted here.' };
       }
+      const cfg = extractConfig(target);
+      if (!options?.force && Boolean(target.lock ?? cfg.locked)) {
+        return { ok: false, reason: '画线已锁定，请先解锁后再删除。' };
+      }
       const delId = selectedOverlayId;
       chart.removeOverlay({ id: delId });
       setSelected(null, true);
       if (isUser) emitUserRemove(delId);
       else notify();
       return { ok: true, message: isUser ? 'Removed selected user drawing.' : 'Removed selected AI drawing.' };
+    },
+
+    deleteUserOverlayById(id, options) {
+      const target = chart.getOverlays({ id })[0];
+      if (target) {
+        const cfg = extractConfig(target);
+        if (!options?.force && Boolean(target.lock ?? cfg.locked)) {
+          return { ok: false, reason: '画线已锁定，请先解锁后再删除。' };
+        }
+        chart.removeOverlay({ id });
+      }
+      if (selectedOverlayId === id) setSelected(null, true);
+      emitUserRemove(id);
+      return { ok: true, message: 'Removed user drawing.' };
+    },
+
+    deleteUserOverlaysByIds(ids) {
+      if (ids.length === 0) return { ok: false, reason: '未选择任何画线。' };
+      const removable: string[] = [];
+      let skippedLocked = 0;
+      for (const id of ids) {
+        const target = chart.getOverlays({ id })[0];
+        if (target) {
+          const cfg = extractConfig(target);
+          if (Boolean(target.lock ?? cfg.locked)) {
+            skippedLocked += 1;
+            continue;
+          }
+          chart.removeOverlay({ id });
+          if (selectedOverlayId === id) setSelected(null, true);
+        }
+        removable.push(id);
+      }
+      if (removable.length > 0) {
+        emitUserBatchRemove(removable);
+        return {
+          ok: true,
+          message:
+            skippedLocked > 0
+              ? `已删除 ${removable.length} 条画线（跳过 ${skippedLocked} 条锁定项）`
+              : `已删除 ${removable.length} 条画线`,
+        };
+      }
+      return { ok: false, reason: '所选画线均已锁定，请先解锁后再删除。' };
     },
 
     clearUserDrawings() {
@@ -1232,34 +1537,20 @@ export function createChartController(
         if (activeTimeframe && !isDrawingVisibleOnTimeframe(d.config?.visibility, activeTimeframe)) {
           continue;
         }
-        const fallbackSide =
-          d.name === POSITION_PLAN_OVERLAY
-            ? d.config?.side ?? ((d.points[1]?.value ?? 0) < (d.points[0]?.value ?? 0) ? 'short' : 'long')
-            : undefined;
-        const cfg = cloneConfig({
-          ...defaultDrawingConfig(d.name, fallbackSide),
-          ...(d.config ?? {}),
-        });
-        const id = firstId(
-          chart.createOverlay({
-            id: d.id,
-            name: d.name,
-            groupId: USER_GROUP_ID,
-            lock: Boolean(cfg.locked),
-            mode: MAGNET_MODE_TO_KLINE[magnetMode],
-            points: d.points.map((p) => ({ timestamp: p.timestamp, value: p.value })),
-            styles: buildOverlayStylesFromConfig(cfg),
-            extendData: {
-              createdAt: d.createdAt,
-              color: cfg.color,
-              config: cfg,
-            } satisfies DrawingExtendData,
-            ...buildInteractiveCallbacks(true),
-          }),
-        );
+        const id = mountPersistedOverlay(d);
         if (id) restored += 1;
       }
       notify();
+      return restored;
+    },
+
+    applySnapshot(drawings, activeTimeframe) {
+      const prevSel = selectedOverlayId;
+      const restored = this.restoreUserDrawings(drawings, activeTimeframe);
+      if (prevSel) {
+        const stillThere = chart.getOverlays({ id: prevSel })[0];
+        if (stillThere) setSelected(prevSel, true);
+      }
       return restored;
     },
 

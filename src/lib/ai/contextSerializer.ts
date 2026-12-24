@@ -104,7 +104,7 @@ export function buildChartContext(
     swings: recentSwings(candles, 3, 3),
     overlays: input.overlays,
     userDrawings: (input.userDrawings ?? [])
-      .filter((d) => isDrawingVisibleOnTimeframe(d.config?.visibility, input.timeframe))
+      .filter((d) => !d.config?.hidden && isDrawingVisibleOnTimeframe(d.config?.visibility, input.timeframe))
       .map((d) => describeUserDrawing(d, last, candles)),
     barCount: Math.min(candles.length, maxBars),
     ohlcvCsv: candlesToCsv(candles, maxBars),

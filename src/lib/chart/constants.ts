@@ -161,6 +161,9 @@ export interface DrawingConfig {
   zoneSide?: 'demand' | 'supply';
   showMidline?: boolean;
   text?: string;
+  // Phase 3B: Manual hide (distinct from timeframe `visibility`) & Object Tree custom label
+  hidden?: boolean;
+  name?: string;
 }
 
 export interface RiskSizingDefaults {

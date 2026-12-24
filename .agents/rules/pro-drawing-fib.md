@@ -101,3 +101,24 @@ Extend `src/lib/chart/fibonacciMath.ts` (and add `src/lib/chart/harmonicMath.ts`
   - `proFRVP` (`POC / VAH / VAL`), `anchoredVwap` (current bar VWAP), `proZoneBox` (upper/lower bounds), and `horizontalRay` (target price) MUST integrate into `alertEngine.ts`.
   - `DrawingToolbar.tsx` groups new tools into compact flyouts (**量价工具** & **标注/推演**, remembering last-used icon); `DrawingStyleBar.tsx` stays single-row (`<= 36px`).
 - **AI Context (`contextSerializer.ts`)**: Concisely inject active visible `proFRVP` (range, POC, VAH, VAL), `anchoredVwap` (cost + % deviation), `proZoneBox` (label + bounds), and `horizontalRay` (target + note) — 1 compact line per drawing.
+
+## 9. Phase 3B Drawing Efficiency, Undo/Redo, Shortcuts & Object Tree
+- **Immutable Snapshot Command Stack (`src/lib/chart/drawingHistory.ts`, DOM-Free)**:
+  - Maintain per-`(market, symbol)` immutable `past[]` / `future[]` stacks (max 50 entries) of full `PersistedUserDrawing[]` snapshots.
+  - Every mutating user-drawing action (create, drag-end, style/config edit, clone, hide/show, lock/unlock, rename, exact coordinates edit, delete, batch delete, clear all, promote AI→User) MUST record the previous snapshot BEFORE mutating storage.
+  - Executing `undo` / `redo` writes the restored full snapshot to `userDrawings` (preserving ALL timeframe-hidden drawings!) and re-syncs only the active timeframe's visible `user_overlay` items onto `KLineChart`, refreshing the in-memory alert cache and selection snapshot cleanly.
+  - Never record history during initial symbol load, live SSE alert auto-updates (`lastTriggeredBarTs` / `triggeredAt`), or no-op updates.
+- **Global Shortcut Safety Guard (`isEditableEventTarget`)**:
+  - Centralize a pure `isEditableEventTarget(target: EventTarget | null)` helper in `src/lib/chart/shortcuts.ts` that blocks shortcuts whenever focus is inside `INPUT`, `TEXTAREA`, `SELECT`, `isContentEditable` / `[contenteditable="true"]`, or modal dialogs (`[role="dialog"]`, `[data-modal-open="true"]`), or during IME composition (`event.isComposing`).
+  - Shortcuts (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Y`, `Ctrl/Cmd+Shift+Z`, `Ctrl/Cmd+D`, `Alt+H/T/F/V`, `Delete`/`Backspace`, `Esc`) MUST respect this guard.
+  - `Delete` / `Backspace` MUST refuse to delete drawings with `locked: true`.
+  - `Esc` follows strict priority: (1) close open modal/popover → (2) cancel active pending drawing → (3) deselect current overlay.
+- **Non-Conflicting Canvas Interactions**:
+  - `Shift+Drag` temporary measure ruler uses a capture-phase `mousedown` guard + `chart.setScrollEnabled(false)` (always restored on `mouseup`/`blur`/unmount) and renders a lightweight `pointer-events-none` HTML/SVG overlay computed via `computeMeasureStats()` — NEVER creates a `klinecharts` overlay, NEVER persists to `localStorage`, and NEVER pushes onto the undo stack.
+  - `Ctrl/Cmd+Drag` cloning tracks modifier state at capture-phase `pointerdown` and duplicates the pre-drag original drawing on `onPressedMoveEnd` (fresh ID, deep-cloned config, `alert.enabled = false` to prevent duplicate alert spam), pushing one atomic undo snapshot.
+  - Double-clicking a completed user overlay opens `CoordinatesModal` via `overlay.onDoubleClick` (zero conflict with `pathDrawing` double-click completion since `klinecharts` suppresses figure events while `isDrawing()` is true).
+- **Manual Hide vs Timeframe Visibility**:
+  - Store manual visibility toggle as `config.hidden?: boolean`, kept strictly separate from `config.visibility` (timeframe rules). Canvas mount & `contextSerializer.ts` skip drawings when `config.hidden === true || !isDrawingVisibleOnTimeframe(...)`.
+- **UI Restraint & Anti-Occlusion**:
+  - `FavoriteToolsBar` defaults to a non-occluding top-left safe position below the K-line OHLC legend, collapsible and draggable within chart bounds, persisted in `localStorage`.
+  - `ObjectTreePanel` renders as a narrow toggleable drawer inside the chart area (`w-64`), never squeezing or obstructing `CopilotSidebar`.

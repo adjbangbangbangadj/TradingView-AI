@@ -3,15 +3,24 @@
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from 'react';
 import type { ChartController } from '@/lib/chart/controller';
 
+interface HistoryActions {
+  undo: () => boolean;
+  redo: () => boolean;
+}
+
 interface ChartControllerContextValue {
   getController: () => ChartController | null;
   registerController: (controller: ChartController | null) => void;
+  registerHistoryActions: (actions: HistoryActions | null) => void;
+  undoDrawings: () => boolean;
+  redoDrawings: () => boolean;
 }
 
 const ChartControllerContext = createContext<ChartControllerContextValue | null>(null);
 
 export function ChartControllerProvider({ children }: { children: ReactNode }) {
   const ref = useRef<ChartController | null>(null);
+  const historyRef = useRef<HistoryActions | null>(null);
 
   const getController = useCallback(() => ref.current, []);
   const registerController = useCallback((controller: ChartController | null) => {
@@ -21,9 +30,22 @@ export function ChartControllerProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const registerHistoryActions = useCallback((actions: HistoryActions | null) => {
+    historyRef.current = actions;
+  }, []);
+
+  const undoDrawings = useCallback(() => historyRef.current?.undo() ?? false, []);
+  const redoDrawings = useCallback(() => historyRef.current?.redo() ?? false, []);
+
   const value = useMemo(
-    () => ({ getController, registerController }),
-    [getController, registerController],
+    () => ({
+      getController,
+      registerController,
+      registerHistoryActions,
+      undoDrawings,
+      redoDrawings,
+    }),
+    [getController, registerController, registerHistoryActions, undoDrawings, redoDrawings],
   );
 
   return (

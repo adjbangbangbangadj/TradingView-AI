@@ -342,4 +342,80 @@ describe('ChartController', () => {
     expect(raw.getOverlays({ id: id3! })).toHaveLength(0);
     expect(onUserDrawingUpsert).not.toHaveBeenCalled();
   });
+
+  it('supports cloning, locked delete guard, exact coordinate validation, and hidden-aware applySnapshot', () => {
+    const { chart, raw } = makeChart([100, 102, 104, 106]);
+    const ctl = createChartController(chart, { setTimeframe: vi.fn() });
+
+    // Restore a user positionPlan and a hidden line + 1h-only line
+    ctl.applySnapshot(
+      [
+        {
+          id: 'pos_u1',
+          name: POSITION_PLAN_OVERLAY,
+          points: [
+            { timestamp: 1000, value: 100 },
+            { timestamp: 4000, value: 115 },
+            { timestamp: 4000, value: 95 },
+          ],
+          config: { side: 'long', locked: true, visibility: { mode: 'all' } },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'hidden_eye',
+          name: 'horizontalStraightLine',
+          points: [{ timestamp: 1000, value: 103 }],
+          config: { hidden: true, visibility: { mode: 'all' } },
+          createdAt: 2,
+          updatedAt: 2,
+        },
+        {
+          id: 'tf_1h',
+          name: 'horizontalStraightLine',
+          points: [{ timestamp: 1000, value: 104 }],
+          config: { visibility: { mode: 'custom', timeframes: ['1h'] } },
+          createdAt: 3,
+          updatedAt: 3,
+        },
+      ],
+      '15m',
+    );
+    expect(raw.getOverlays({ groupId: USER_GROUP_ID }).map((o) => o.id)).toEqual(['pos_u1', 'hidden_eye']);
+    // hidden_eye must be mounted with visible: false
+    expect((raw.getOverlays({ id: 'hidden_eye' })[0] as unknown as { visible?: boolean }).visible).toBe(false);
+
+    // Locked drawing MUST resist deleteSelectedUserOverlay() without force
+    expect(ctl.selectOverlayById('pos_u1')).toBe(true);
+    expect(ctl.deleteSelectedUserOverlay().ok).toBe(false);
+    expect(raw.getOverlays({ id: 'pos_u1' })).toHaveLength(1);
+
+    // Inverted long coordinates MUST be rejected
+    const badCoords = ctl.updateOverlayPoints('pos_u1', [
+      { timestamp: 1000, value: 100 },
+      { timestamp: 4000, value: 90 }, // TP < Entry (invalid for long)
+      { timestamp: 4000, value: 95 },
+    ]);
+    expect(badCoords.ok).toBe(false);
+
+    // Valid coordinates succeed
+    const goodCoords = ctl.updateOverlayPoints('pos_u1', [
+      { timestamp: 1000, value: 101 },
+      { timestamp: 4000, value: 120 },
+      { timestamp: 4000, value: 94 },
+    ]);
+    expect(goodCoords.ok).toBe(true);
+
+    // Clone creates an unlocked offset copy
+    const clonedRes = ctl.cloneOverlay('pos_u1', { offsetPrice: 2, offsetTimeMs: 1000 });
+    expect(clonedRes.ok).toBe(true);
+    const cloneId = (clonedRes as { ok: true; overlayId: string }).overlayId;
+    expect(cloneId).not.toBe('pos_u1');
+    expect(raw.getOverlays({ id: cloneId })[0]!.points[0]!.value).toBeCloseTo(103, 6);
+
+    // Unlocking allows delete
+    expect(ctl.setOverlayLocked('pos_u1', false)).toBe(true);
+    expect(ctl.deleteUserOverlayById('pos_u1').ok).toBe(true);
+    expect(raw.getOverlays({ id: 'pos_u1' })).toHaveLength(0);
+  });
 });

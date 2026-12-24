@@ -18,6 +18,7 @@ import {
   TEXT_CALLOUT_OVERLAY,
   USER_RECT_OVERLAY,
   type DrawingConfig,
+  type DrawingToolId,
   type RiskSizingDefaults,
   type UserOverlayKind,
 } from './constants';
@@ -46,6 +47,10 @@ import type { Candle, MarketType } from '../types';
 export const USER_DRAWINGS_STORAGE_KEY = 'ai-chart-studio-drawings-v1';
 export const MAGNET_MODE_STORAGE_KEY = 'ai-chart-studio-magnet-mode-v1';
 export const RISK_DEFAULTS_STORAGE_KEY = 'ai-chart-studio-risk-defaults-v1';
+export const STAY_IN_DRAWING_STORAGE_KEY = 'ai-chart-studio-stay-drawing-v1';
+export const FAVORITE_TOOLS_STORAGE_KEY = 'ai-chart-studio-favorite-tools-v1';
+export const FAVORITES_BAR_POS_STORAGE_KEY = 'ai-chart-studio-favorites-pos-v1';
+export const FAVORITES_COLLAPSED_STORAGE_KEY = 'ai-chart-studio-favorites-collapsed-v1';
 
 export interface PersistedPoint {
   timestamp: number;
@@ -286,6 +291,172 @@ export function removeUserDrawingById(
     saveUserDrawings(market, symbol, next);
   }
   return next;
+}
+
+/**
+ * Batch-remove multiple drawings by ID (used by ObjectTreePanel) while preserving all others.
+ */
+export function removeUserDrawingsByIds(
+  market: MarketType,
+  symbol: string,
+  ids: readonly string[],
+): PersistedUserDrawing[] {
+  if (ids.length === 0) return loadUserDrawings(market, symbol);
+  const drop = new Set(ids);
+  const current = loadUserDrawings(market, symbol);
+  const next = current.filter((d) => !drop.has(d.id));
+  if (next.length !== current.length) {
+    saveUserDrawings(market, symbol, next);
+  }
+  return next;
+}
+
+/**
+ * Deep-clone a persisted drawing with a fresh ID, optional offset, unlocked/visible state,
+ * and disabled alert copy so cloning never duplicates live alert spam.
+ */
+export function clonePersistedDrawing(
+  src: PersistedUserDrawing,
+  options?: {
+    id?: string;
+    offsetPrice?: number;
+    offsetTimeMs?: number;
+    now?: number;
+  },
+): PersistedUserDrawing {
+  const now = options?.now ?? Date.now();
+  const offsetPrice = options?.offsetPrice ?? 0;
+  const offsetTimeMs = options?.offsetTimeMs ?? 0;
+  const cloned = cloneDrawing(src);
+  const nextId = options?.id ?? `clone_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    ...cloned,
+    id: nextId,
+    points: cloned.points.map((p) => ({
+      timestamp: p.timestamp > 0 ? p.timestamp + offsetTimeMs : p.timestamp,
+      value: Number.isFinite(p.value + offsetPrice) && p.value + offsetPrice > 0 ? p.value + offsetPrice : p.value,
+    })),
+    config: {
+      ...(cloned.config ?? defaultDrawingConfig(cloned.name)),
+      locked: false,
+      hidden: false,
+      ...(cloned.config?.alert
+        ? {
+            alert: {
+              ...cloned.config.alert,
+              enabled: false,
+              triggeredAt: undefined,
+              lastTriggeredBarTs: undefined,
+            },
+          }
+        : {}),
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+let memoryStayInDrawing = false;
+let memoryFavoriteTools: DrawingToolId[] = [];
+let memoryFavoritesBarPos: { x: number; y: number } | null = null;
+let memoryFavoritesCollapsed = false;
+
+export function loadStayInDrawingMode(): boolean {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return memoryStayInDrawing;
+  }
+  try {
+    return window.localStorage.getItem(STAY_IN_DRAWING_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveStayInDrawingMode(enabled: boolean): void {
+  memoryStayInDrawing = enabled;
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    window.localStorage.setItem(STAY_IN_DRAWING_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadFavoriteTools(): DrawingToolId[] {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return [...memoryFavoriteTools];
+  }
+  try {
+    const raw = window.localStorage.getItem(FAVORITE_TOOLS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is DrawingToolId => typeof x === 'string' && x !== 'pointer')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFavoriteTools(tools: readonly DrawingToolId[]): void {
+  const unique = Array.from(new Set(tools.filter((t) => t !== 'pointer')));
+  memoryFavoriteTools = unique;
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    if (unique.length === 0) window.localStorage.removeItem(FAVORITE_TOOLS_STORAGE_KEY);
+    else window.localStorage.setItem(FAVORITE_TOOLS_STORAGE_KEY, JSON.stringify(unique));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadFavoritesBarPos(): { x: number; y: number } | null {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return memoryFavoritesBarPos ? { ...memoryFavoritesBarPos } : null;
+  }
+  try {
+    const raw = window.localStorage.getItem(FAVORITES_BAR_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (typeof parsed.x === 'number' && Number.isFinite(parsed.x) && typeof parsed.y === 'number' && Number.isFinite(parsed.y)) {
+      return { x: parsed.x, y: parsed.y };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveFavoritesBarPos(pos: { x: number; y: number } | null): void {
+  memoryFavoritesBarPos = pos ? { ...pos } : null;
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    if (!pos) window.localStorage.removeItem(FAVORITES_BAR_POS_STORAGE_KEY);
+    else window.localStorage.setItem(FAVORITES_BAR_POS_STORAGE_KEY, JSON.stringify(pos));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadFavoritesCollapsed(): boolean {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return memoryFavoritesCollapsed;
+  }
+  try {
+    return window.localStorage.getItem(FAVORITES_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveFavoritesCollapsed(collapsed: boolean): void {
+  memoryFavoritesCollapsed = collapsed;
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    window.localStorage.setItem(FAVORITES_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    /* ignore */
+  }
 }
 
 export function loadMagnetMode(): MagnetMode {

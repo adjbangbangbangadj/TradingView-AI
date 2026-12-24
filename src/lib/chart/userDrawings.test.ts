@@ -10,15 +10,23 @@ import {
 } from './constants';
 import { createChartController, type ChartLike } from './controller';
 import {
+  clonePersistedDrawing,
   computeFibLevels,
   describeUserDrawing,
+  loadFavoritesCollapsed,
+  loadFavoriteTools,
   loadMagnetMode,
   loadRiskDefaults,
+  loadStayInDrawingMode,
   loadUserDrawings,
   normalizePersistedDrawing,
   projectTrendlinePrice,
+  removeUserDrawingsByIds,
+  saveFavoritesCollapsed,
+  saveFavoriteTools,
   saveMagnetMode,
   saveRiskDefaults,
+  saveStayInDrawingMode,
   saveUserDrawings,
   type PersistedUserDrawing,
 } from './userDrawings';
@@ -209,6 +217,53 @@ describe('projectTrendlinePrice & user drawings math', () => {
     saveRiskDefaults({ accountSize: 25_000, riskPct: 0.5 });
     expect(loadRiskDefaults()).toEqual({ accountSize: 25_000, riskPct: 0.5 });
     saveRiskDefaults({ accountSize: 10_000, riskPct: 1 });
+  });
+
+  it('deep-clones drawings with disabled alert copy, batch-removes by id, and persists favorites & stay mode', () => {
+    const src: PersistedUserDrawing = {
+      id: 'orig_1',
+      name: PRO_FIB_RETRACEMENT_OVERLAY,
+      points: [
+        { timestamp: 1000, value: 100 },
+        { timestamp: 2000, value: 200 },
+      ],
+      config: {
+        preset: 'golden_zone',
+        ratios: [0, 0.5, 0.618, 1],
+        locked: true,
+        hidden: true,
+        alert: { enabled: true, condition: 'cross_up', triggerMode: 'once', triggeredAt: 555 },
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const cloned = clonePersistedDrawing(src, { offsetPrice: 5, offsetTimeMs: 500 });
+    expect(cloned.id).not.toBe(src.id);
+    expect(cloned.points[0]).toEqual({ timestamp: 1500, value: 105 });
+    expect(cloned.config?.locked).toBe(false);
+    expect(cloned.config?.hidden).toBe(false);
+    expect(cloned.config?.alert?.enabled).toBe(false);
+    expect(cloned.config?.alert?.triggeredAt).toBeUndefined();
+    // Mutating clone MUST NOT affect original
+    cloned.config!.ratios!.push(1.618);
+    expect(src.config?.ratios).not.toContain(1.618);
+
+    saveUserDrawings('crypto', 'SOLUSDT', [src, cloned]);
+    removeUserDrawingsByIds('crypto', 'SOLUSDT', [cloned.id]);
+    expect(loadUserDrawings('crypto', 'SOLUSDT').map((d) => d.id)).toEqual(['orig_1']);
+    saveUserDrawings('crypto', 'SOLUSDT', []);
+
+    saveFavoriteTools(['hray', 'fib', 'avwap', 'hray']);
+    expect(loadFavoriteTools()).toEqual(['hray', 'fib', 'avwap']);
+    saveFavoriteTools([]);
+
+    saveStayInDrawingMode(true);
+    expect(loadStayInDrawingMode()).toBe(true);
+    saveStayInDrawingMode(false);
+
+    saveFavoritesCollapsed(true);
+    expect(loadFavoritesCollapsed()).toBe(true);
+    saveFavoritesCollapsed(false);
   });
 });
 

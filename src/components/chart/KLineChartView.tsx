@@ -1,10 +1,13 @@
 'use client';
 
-import { AlertToastStack } from './AlertToastStack';
+import { CoordinatesModal } from './CoordinatesModal';
 import { DrawingStyleBar } from './DrawingStyleBar';
+import { FavoriteToolsBar } from './FavoriteToolsBar';
+import { ObjectTreePanel } from './ObjectTreePanel';
+import { ShiftMeasureOverlay, type ShiftMeasureState } from './ShiftMeasureOverlay';
 import { usePriceStudies } from './usePriceStudies';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   dispose,
   init,
@@ -13,11 +16,15 @@ import {
   type DeepPartial,
   type KLineData,
   type Period,
+  type Point,
   type Styles,
 } from 'klinecharts';
 import { useChartController } from './ChartControllerProvider';
 import { createChartController, INDICATOR_NAMES, type IndicatorName } from '@/lib/chart/controller';
 import { registerCustomChartIndicator } from '@/lib/chart/customIndicatorCache';
+import { drawingHistory } from '@/lib/chart/drawingHistory';
+import { computeMeasureStats } from '@/lib/chart/fibonacciMath';
+import { isEditableEventTarget, resolveShortcutAction } from '@/lib/chart/shortcuts';
 import { evaluateDrawingAlerts, playAlertChime } from '@/lib/chart/alertEngine';
 import {
   AI_GROUP_ID,
@@ -26,13 +33,16 @@ import {
   USER_GROUP_ID,
 } from '@/lib/chart/overlays';
 import {
+  drawingStorageKey,
   loadUserDrawings,
   patchUserDrawingById,
   removeUserDrawingById,
+  removeUserDrawingsByIds,
   saveUserDrawings,
   upsertUserDrawing,
   type PersistedUserDrawing,
 } from '@/lib/chart/userDrawings';
+import { AlertToastStack } from './AlertToastStack';
 import { findClosestVisibleTimeframe } from '@/lib/chart/visibility';
 import { getPrecisionForInstrument, isTimeframeSupported } from '@/lib/market/catalog';
 import { fetchMarketKlines, fetchMarketTicker } from '@/lib/market/client';
@@ -183,13 +193,17 @@ export function KLineChartView({
   const controllerRef = useRef<ReturnType<typeof createChartController> | null>(null);
   const loadSeqRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const cloneModPressedRef = useRef(false);
+  const shiftScrollDisabledRef = useRef(false);
+  const shiftDragRef = useRef<{ startX: number; startY: number; startPt: Partial<Point> | null } | null>(null);
+  const [shiftMeasure, setShiftMeasure] = useState<ShiftMeasureState | null>(null);
 
   const market = useMarketStore((s) => s.market);
   const symbol = useMarketStore((s) => s.symbol);
   const timeframe = useMarketStore((s) => s.timeframe);
   const errorMessage = useMarketStore((s) => s.errorMessage);
   const configVersion = useDataSourceStore((s) => s.configVersion);
-  const { registerController } = useChartController();
+  const { registerController, registerHistoryActions } = useChartController();
 
   // Initialize KLineChart strictly on the client with clean dispose()
   useEffect(() => {
@@ -282,6 +296,23 @@ export function KLineChartView({
       const enabled = allDrawings.filter((d) => d.config?.alert?.enabled);
       activeAlertDrawingsRef.current = enabled;
       useAlertStore.getState().setActiveAlertCount(enabled.length);
+    };
+
+    const syncHistoryUi = () => {
+      const st = useMarketStore.getState();
+      const h = drawingHistory.getState(drawingStorageKey(st.market, st.symbol));
+      useChartStore.getState().setHistoryState(h.canUndo, h.canRedo);
+    };
+
+    const restoreChartScroll = () => {
+      if (shiftScrollDisabledRef.current) {
+        shiftScrollDisabledRef.current = false;
+        try {
+          chartRef.current?.setScrollEnabled(true);
+        } catch {
+          /* disposed */
+        }
+      }
     };
 
     const scheduleCanvasBar = (bar: Candle) => {
@@ -639,6 +670,8 @@ export function KLineChartView({
               const saved = loadUserDrawings(mkt, sym);
               controllerRef.current.restoreUserDrawings(saved, tf);
               refreshAlertCache(saved);
+              syncHistoryUi();
+              useChartStore.getState().bumpDrawingsVersion();
               if (pendingJumpIdRef.current) {
                 const jid = pendingJumpIdRef.current;
                 pendingJumpIdRef.current = null;
@@ -723,33 +756,113 @@ export function KLineChartView({
       },
       onUserDrawingUpsert: (drawing) => {
         const st = useMarketStore.getState();
+        const key = drawingStorageKey(st.market, st.symbol);
+        drawingHistory.pushSnapshot(key, loadUserDrawings(st.market, st.symbol));
         const nextAll = upsertUserDrawing(st.market, st.symbol, drawing);
         refreshAlertCache(nextAll);
+        syncHistoryUi();
+        useChartStore.getState().bumpDrawingsVersion();
+      },
+      onUserDrawingsBatchUpsert: (drawings) => {
+        const st = useMarketStore.getState();
+        const key = drawingStorageKey(st.market, st.symbol);
+        drawingHistory.pushSnapshot(key, loadUserDrawings(st.market, st.symbol));
+        let nextAll = loadUserDrawings(st.market, st.symbol);
+        for (const d of drawings) {
+          nextAll = upsertUserDrawing(st.market, st.symbol, d);
+        }
+        refreshAlertCache(nextAll);
+        syncHistoryUi();
+        useChartStore.getState().bumpDrawingsVersion();
       },
       onUserDrawingRemove: (id) => {
         const st = useMarketStore.getState();
+        const key = drawingStorageKey(st.market, st.symbol);
+        drawingHistory.pushSnapshot(key, loadUserDrawings(st.market, st.symbol));
         const nextAll = removeUserDrawingById(st.market, st.symbol, id);
         refreshAlertCache(nextAll);
+        syncHistoryUi();
+        useChartStore.getState().bumpDrawingsVersion();
+      },
+      onUserDrawingsBatchRemove: (ids) => {
+        const st = useMarketStore.getState();
+        const key = drawingStorageKey(st.market, st.symbol);
+        drawingHistory.pushSnapshot(key, loadUserDrawings(st.market, st.symbol));
+        const nextAll = removeUserDrawingsByIds(st.market, st.symbol, ids);
+        refreshAlertCache(nextAll);
+        syncHistoryUi();
+        useChartStore.getState().bumpDrawingsVersion();
       },
       onUserDrawingsClearAll: () => {
         const st = useMarketStore.getState();
+        const prev = loadUserDrawings(st.market, st.symbol);
+        if (prev.length > 0) {
+          drawingHistory.pushSnapshot(drawingStorageKey(st.market, st.symbol), prev);
+        }
         saveUserDrawings(st.market, st.symbol, []);
         refreshAlertCache([]);
+        syncHistoryUi();
+        useChartStore.getState().bumpDrawingsVersion();
       },
       onSelectionChange: (_id, snapshot) => {
         useChartStore.getState().setSelectedOverlay(snapshot);
       },
-      onDrawingFinished: () => {
-        useChartStore.getState().setActiveDrawingTool('pointer');
+      onDrawingFinished: (finishedTool) => {
+        const ui = useChartStore.getState();
+        if (finishedTool && ui.stayInDrawingMode) {
+          setTimeout(() => {
+            if (mountedRef.current && useChartStore.getState().stayInDrawingMode && useChartStore.getState().activeDrawingTool === finishedTool) {
+              controllerRef.current?.startUserDrawing(finishedTool);
+            }
+          }, 0);
+        } else {
+          ui.setActiveDrawingTool('pointer');
+        }
       },
+      onRequestEditCoordinates: (id) => {
+        useChartStore.getState().setCoordinatesTargetId(id);
+      },
+      isCloneModifierPressed: () => cloneModPressedRef.current,
       registerCustomIndicator: (def) => registerCustomChartIndicator(def, registerIndicator),
       onChange: syncUi,
     });
     controllerRef.current = controller;
 
-    // Hydrate persisted 3-state OHLC magnet mode onto the chart controller
+    const performUndo = (): boolean => {
+      const st = useMarketStore.getState();
+      const key = drawingStorageKey(st.market, st.symbol);
+      const cur = loadUserDrawings(st.market, st.symbol);
+      const prev = drawingHistory.undo(key, cur);
+      if (!prev) return false;
+      saveUserDrawings(st.market, st.symbol, prev);
+      refreshAlertCache(prev);
+      controller.applySnapshot(prev, st.timeframe);
+      syncHistoryUi();
+      useChartStore.getState().bumpDrawingsVersion();
+      return true;
+    };
+
+    const performRedo = (): boolean => {
+      const st = useMarketStore.getState();
+      const key = drawingStorageKey(st.market, st.symbol);
+      const cur = loadUserDrawings(st.market, st.symbol);
+      const next = drawingHistory.redo(key, cur);
+      if (!next) return false;
+      saveUserDrawings(st.market, st.symbol, next);
+      refreshAlertCache(next);
+      controller.applySnapshot(next, st.timeframe);
+      syncHistoryUi();
+      useChartStore.getState().bumpDrawingsVersion();
+      return true;
+    };
+
+    registerHistoryActions({ undo: performUndo, redo: performRedo });
+
+    // Hydrate persisted preferences (magnet mode, stay-in-drawing, favorites)
     const savedMagnet = useChartStore.getState().hydrateMagnetMode();
+    useChartStore.getState().hydratePreferences();
     controller.setMagnetMode(savedMagnet);
+    syncHistoryUi();
 
     registerController(controller);
     useChartStore.getState().setReady(true);
@@ -770,18 +883,139 @@ export function KLineChartView({
     });
     ro.observe(el);
 
+    const toPointFromPx = (x: number, y: number): Partial<Point> | null => {
+      const res = chart.convertFromPixel([{ x, y }], { paneId: 'candle_pane' });
+      const pt = Array.isArray(res) ? res[0] : res;
+      if (!pt || typeof pt.value !== 'number' || !Number.isFinite(pt.value)) return null;
+      return pt;
+    };
+
+    const onPointerDownCapture = (e: PointerEvent) => {
+      cloneModPressedRef.current = Boolean(e.ctrlKey || e.metaKey);
+    };
+
+    const onMouseDownCapture = (e: MouseEvent) => {
+      // Clear any displayed Shift+Drag measure box on normal (non-Shift) click
+      if (!e.shiftKey && shiftDragRef.current === null) {
+        setShiftMeasure((prev) => (prev ? null : prev));
+      }
+      if (!e.shiftKey || e.button !== 0) return;
+      if (useChartStore.getState().activeDrawingTool !== 'pointer') return;
+      if (isEditableEventTarget(e.target)) return;
+
+      e.stopPropagation();
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const startX = e.clientX - rect.left;
+      const startY = e.clientY - rect.top;
+      const startPt = toPointFromPx(startX, startY);
+      shiftDragRef.current = { startX, startY, startPt };
+      try {
+        chart.setScrollEnabled(false);
+        shiftScrollDisabledRef.current = true;
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const onWindowMouseMove = (e: MouseEvent) => {
+      const drag = shiftDragRef.current;
+      if (!drag) return;
+      const rect = el.getBoundingClientRect();
+      const endX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const endY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      const endPt = toPointFromPx(endX, endY);
+      if (drag.startPt && endPt && typeof drag.startPt.value === 'number' && typeof endPt.value === 'number') {
+        const stats = computeMeasureStats(
+          { dataIndex: drag.startPt.dataIndex, timestamp: drag.startPt.timestamp, value: drag.startPt.value },
+          { dataIndex: endPt.dataIndex, timestamp: endPt.timestamp, value: endPt.value },
+          alertCandlesRef.current,
+        );
+        setShiftMeasure({ startX: drag.startX, startY: drag.startY, endX, endY, stats, pinned: false });
+      }
+    };
+
+    const onWindowMouseUp = (e: MouseEvent) => {
+      cloneModPressedRef.current = false;
+      const drag = shiftDragRef.current;
+      if (!drag) {
+        restoreChartScroll();
+        return;
+      }
+      shiftDragRef.current = null;
+      restoreChartScroll();
+      const rect = el.getBoundingClientRect();
+      const endX = e.clientX - rect.left;
+      const endY = e.clientY - rect.top;
+      if (Math.hypot(endX - drag.startX, endY - drag.startY) <= 4) {
+        setShiftMeasure(null);
+      } else {
+        setShiftMeasure((prev) => (prev ? { ...prev, pinned: true } : null));
+      }
+    };
+
+    const onWindowPointerUp = () => {
+      // Clear Ctrl+drag clone modifier WITHOUT clearing `shiftDragRef` —
+      // `pointerup` fires before `mouseup`, so clearing `shiftDragRef` here
+      // prevented `onWindowMouseUp` from marking the measure box as `pinned`.
+      cloneModPressedRef.current = false;
+    };
+
+    const onWindowBlur = () => {
+      cloneModPressedRef.current = false;
+      shiftDragRef.current = null;
+      restoreChartScroll();
+    };
+
+    el.addEventListener('pointerdown', onPointerDownCapture, true);
+    el.addEventListener('mousedown', onMouseDownCapture, true);
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('blur', onWindowBlur);
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.key === 'Escape') {
-        controller.cancelPendingDrawing();
-        useChartStore.getState().setActiveDrawingTool('pointer');
-      } else if (e.key === 'Enter') {
+      const action = resolveShortcutAction(e);
+      if (!action) return;
+      const ui = useChartStore.getState();
+
+      if (action.type === 'cancel') {
+        // CoordinatesModal handles its own Escape in capture phase
+        if (ui.coordinatesTargetId) return;
+        shiftDragRef.current = null;
+        restoreChartScroll();
+        setShiftMeasure(null);
+        if (ui.activeDrawingTool !== 'pointer') {
+          controller.cancelPendingDrawing();
+          ui.setActiveDrawingTool('pointer');
+        } else {
+          controller.cancelPendingDrawing();
+          controller.clearSelection();
+        }
+        return;
+      }
+
+      if (action.type === 'undo') {
+        e.preventDefault();
+        performUndo();
+      } else if (action.type === 'redo') {
+        e.preventDefault();
+        performRedo();
+      } else if (action.type === 'clone') {
+        e.preventDefault();
+        if (ui.selectedUserOverlayId) {
+          controller.cloneOverlay(ui.selectedUserOverlayId);
+        }
+      } else if (action.type === 'tool') {
+        e.preventDefault();
+        ui.setActiveDrawingTool(action.tool);
+        controller.startUserDrawing(action.tool);
+      } else if (action.type === 'finish') {
         if (controller.finishPendingDrawing()) {
           e.preventDefault();
         }
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (useChartStore.getState().selectedUserOverlayId) {
+      } else if (action.type === 'delete') {
+        if (ui.selectedUserOverlayId) {
           e.preventDefault();
           controller.deleteSelectedUserOverlay();
         }
@@ -791,7 +1025,15 @@ export function KLineChartView({
 
     return () => {
       mountedRef.current = false;
+      el.removeEventListener('pointerdown', onPointerDownCapture, true);
+      el.removeEventListener('mousedown', onMouseDownCapture, true);
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('keydown', handleKeyDown);
+      restoreChartScroll();
+      registerHistoryActions(null);
       activeAbortRef.current?.abort();
       activeAbortRef.current = null;
       ro.disconnect();
@@ -803,7 +1045,7 @@ export function KLineChartView({
       dispose(el);
       chartRef.current = null;
     };
-  }, [registerController]);
+  }, [registerController, registerHistoryActions]);
 
   // React to market / symbol / timeframe / dataSource changes:
   // ALWAYS clear stale AI overlays cleanly on any market, symbol, or timeframe switch!
@@ -898,6 +1140,20 @@ export function KLineChartView({
     controllerRef.current?.selectOverlayById(drawing.id);
   };
 
+  const jumpToUserDrawing = (drawing: PersistedUserDrawing) => {
+    const st = useMarketStore.getState();
+    if (drawing.config?.hidden) {
+      controllerRef.current?.setOverlayHidden(drawing.id, false);
+    }
+    const targetTf = findClosestVisibleTimeframe(drawing.config?.visibility, st.timeframe);
+    if (targetTf && targetTf !== st.timeframe) {
+      pendingJumpIdRef.current = drawing.id;
+      st.setTimeframe(targetTf);
+      return;
+    }
+    controllerRef.current?.selectOverlayById(drawing.id);
+  };
+
   useEffect(() => {
     if (jumpRequest && jumpRequest.nonce > 0 && jumpRequest.entry) {
       jumpToAlertDrawing(jumpRequest.entry);
@@ -907,10 +1163,14 @@ export function KLineChartView({
   return (
     <div className="relative h-full w-full bg-[#0d1117]">
       <div ref={containerRef} className="h-full w-full" data-testid="kline-chart-container" />
+      <ShiftMeasureOverlay state={shiftMeasure} />
+      <FavoriteToolsBar containerRef={containerRef} />
       <DrawingStyleBar
         onEvaluatePlan={onEvaluatePlan}
         offsetTopClass={errorMessage ? 'top-14' : 'top-2'}
       />
+      <ObjectTreePanel onJumpToDrawing={jumpToUserDrawing} />
+      <CoordinatesModal />
       <AlertToastStack
         onJump={jumpToAlertDrawing}
         onDiagnose={(prompt) => onEvaluatePlan?.(prompt)}

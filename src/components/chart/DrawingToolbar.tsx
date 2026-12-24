@@ -2,80 +2,28 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
-  AlignJustify,
-  ArrowDownRight,
-  ArrowRightToLine,
-  ArrowUpRight,
-  BarChartHorizontal,
-  Box,
-  Clock,
   Eraser,
-  GitBranch,
+  Layers,
   Magnet,
-  MessageSquarePlus,
-  Minus,
-  MousePointer2,
-  MoveUpRight,
-  Route,
-  Ruler,
-  SlidersHorizontal,
-  Slash,
-  Square,
+  Redo2,
+  Repeat2,
+  Star,
   Trash2,
-  Triangle,
-  Waypoints,
+  Undo2,
 } from 'lucide-react';
 import { useChartController } from './ChartControllerProvider';
+import {
+  ANNOT_GROUP,
+  BASIC_TOOLS,
+  FIB_GROUP,
+  HARMONIC_GROUP,
+  TRADE_TOOLS,
+  VOLUME_GROUP,
+  type DrawingToolDef,
+} from './drawingToolMeta';
 import type { DrawingToolId } from '@/lib/chart/constants';
 import type { MagnetMode } from '@/lib/chart/fibonacciMath';
 import { useChartStore } from '@/lib/store/chartStore';
-
-interface ToolDef {
-  id: DrawingToolId;
-  label: string;
-  shortLabel?: string;
-  icon: typeof MousePointer2;
-  accent?: string;
-}
-
-const BASIC_TOOLS: ToolDef[] = [
-  { id: 'pointer', label: '选择 / 指针 (Esc)', icon: MousePointer2 },
-  { id: 'hline', label: '水平线 (点击 1 次)', icon: Minus },
-  { id: 'segment', label: '趋势线段 (点击 2 次)', icon: Slash },
-  { id: 'ray', label: '趋势射线 (点击 2 次)', icon: MoveUpRight },
-  { id: 'rect', label: '价格区间矩形 (点击 2 次)', icon: Square },
-];
-
-const FIB_GROUP: ToolDef[] = [
-  { id: 'fib', label: '增强斐波那契回撤 (2 点)', shortLabel: '回撤', icon: AlignJustify },
-  { id: 'fibExt', label: '三点趋势斐波那契扩展 (3 点)', shortLabel: '趋势扩展', icon: GitBranch },
-  { id: 'fibChannel', label: '斐波那契平行通道 (3 点)', shortLabel: '通道', icon: SlidersHorizontal },
-  { id: 'fibTimeZone', label: '斐波那契时间周期 (2 点·未来投影)', shortLabel: '时间周期', icon: Clock },
-];
-
-const HARMONIC_GROUP: ToolDef[] = [
-  { id: 'harmonicABCD', label: '谐波 ABCD 形态 (4 点)', shortLabel: 'ABCD 形态', icon: Triangle },
-  { id: 'harmonicXABCD', label: '谐波 XABCD 形态 (5 点·自动识别)', shortLabel: 'XABCD 形态', icon: Waypoints },
-];
-
-const VOLUME_GROUP: ToolDef[] = [
-  { id: 'frvp', label: '固定范围成交量分布 FRVP (2 点)', shortLabel: 'FRVP 筹码分布', icon: BarChartHorizontal },
-  { id: 'avwap', label: '锚定 VWAP (1 点·±1σ/2σ)', shortLabel: '锚定 VWAP', icon: Activity },
-];
-
-const ANNOT_GROUP: ToolDef[] = [
-  { id: 'zoneBox', label: '增强供需区矩形 (2 点·50%中轴)', shortLabel: '供需区矩形', icon: Box },
-  { id: 'hray', label: '水平射线 (1 点向右延伸)', shortLabel: '水平射线', icon: ArrowRightToLine },
-  { id: 'path', label: '路径推演折线 (双击/Enter 完成)', shortLabel: '路径推演', icon: Route },
-  { id: 'callout', label: '文本批注卡片 (2 点)', shortLabel: '文本批注', icon: MessageSquarePlus },
-];
-
-const TRADE_TOOLS: ToolDef[] = [
-  { id: 'longPos', label: '多头盈亏比推演箱 (Entry → TP → SL)', icon: ArrowUpRight, accent: 'text-emerald-400' },
-  { id: 'shortPos', label: '空头盈亏比推演箱 (Entry → TP → SL)', icon: ArrowDownRight, accent: 'text-rose-400' },
-  { id: 'measure', label: '价格与时间测量尺 (点击 2 次)', icon: Ruler },
-];
 
 const NEXT_MAGNET: Record<MagnetMode, MagnetMode> = {
   off: 'weak',
@@ -95,10 +43,19 @@ export function DrawingToolbar() {
   const activeTool = useChartStore((s) => s.activeDrawingTool);
   const magnetMode = useChartStore((s) => s.magnetMode);
   const selectedId = useChartStore((s) => s.selectedUserOverlayId);
+  const selectedOverlay = useChartStore((s) => s.selectedOverlay);
   const userOverlayCount = useChartStore((s) => s.userOverlayCount);
   const ready = useChartStore((s) => s.ready);
+  const stayInDrawingMode = useChartStore((s) => s.stayInDrawingMode);
+  const canUndo = useChartStore((s) => s.canUndo);
+  const canRedo = useChartStore((s) => s.canRedo);
+  const objectTreeOpen = useChartStore((s) => s.objectTreeOpen);
+  const favoriteTools = useChartStore((s) => s.favoriteTools);
   const setActiveTool = useChartStore((s) => s.setActiveDrawingTool);
   const setMagnetMode = useChartStore((s) => s.setMagnetMode);
+  const setStayInDrawingMode = useChartStore((s) => s.setStayInDrawingMode);
+  const toggleObjectTree = useChartStore((s) => s.toggleObjectTree);
+  const toggleFavoriteTool = useChartStore((s) => s.toggleFavoriteTool);
 
   const [lastToolByGroup, setLastToolByGroup] = useState<Record<GroupKey, DrawingToolId>>({
     fib: 'fib',
@@ -106,20 +63,29 @@ export function DrawingToolbar() {
     volume: 'frvp',
     annot: 'zoneBox',
   });
-  const [openMenu, setOpenMenu] = useState<GroupKey | null>(null);
+  const [openMenu, setOpenMenu] = useState<{ key: GroupKey; top: number; left: number } | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
-  const { getController } = useChartController();
+  const { getController, undoDrawings, redoDrawings } = useChartController();
 
   useEffect(() => {
     if (!openMenu) return;
     const onDocClick = (e: MouseEvent) => {
-      if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
+      const target = e.target as Node;
+      if (toolbarRef.current && !toolbarRef.current.contains(target)) {
+        const menuEl = document.querySelector(`[data-testid="draw-group-${openMenu.key}-menu"]`);
+        if (!menuEl || !menuEl.contains(target)) setOpenMenu(null);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [openMenu]);
 
   const handleSelectTool = (tool: DrawingToolId) => {
@@ -139,38 +105,71 @@ export function DrawingToolbar() {
     ctl.startUserDrawing(tool);
   };
 
+  const openGroupMenu = (key: GroupKey, anchorEl: HTMLElement) => {
+    if (openMenu?.key === key) {
+      setOpenMenu(null);
+      return;
+    }
+    const r = anchorEl.getBoundingClientRect();
+    setOpenMenu({
+      key,
+      top: Math.min(window.innerHeight - 190, Math.max(8, r.top)),
+      left: r.right + 4,
+    });
+  };
+
   const cycleMagnet = () => {
     const next = NEXT_MAGNET[magnetMode];
     setMagnetMode(next);
     getController()?.setMagnetMode(next);
   };
 
-  const renderToolBtn = (t: ToolDef) => {
+  const renderToolBtn = (t: DrawingToolDef) => {
     const Icon = t.icon;
     const active = activeTool === t.id;
+    const canStar = t.id !== 'pointer';
+    const isFav = canStar && favoriteTools.includes(t.id);
     return (
-      <button
-        key={t.id}
-        type="button"
-        disabled={!ready}
-        onClick={() => handleSelectTool(t.id)}
-        title={t.label}
-        aria-label={t.label}
-        data-testid={`draw-tool-${t.id}`}
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition disabled:opacity-40 ${
-          active
-            ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60'
-            : `hover:bg-slate-800/90 hover:text-slate-100 ${t.accent ?? ''}`
-        }`}
-      >
-        <Icon className="h-3.5 w-3.5" />
-      </button>
+      <div key={t.id} className="group/tool relative flex shrink-0 items-center justify-center">
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={() => handleSelectTool(t.id)}
+          title={t.label}
+          aria-label={t.label}
+          data-testid={`draw-tool-${t.id}`}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition disabled:opacity-40 ${
+            active
+              ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60'
+              : `hover:bg-slate-800/90 hover:text-slate-100 ${t.accent ?? ''}`
+          }`}
+        >
+          <Icon className="h-3.5 w-3.5" />
+        </button>
+        {canStar && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleFavoriteTool(t.id as Exclude<DrawingToolId, 'pointer'>);
+            }}
+            title={isFav ? '取消收藏' : '添加到常用收藏条'}
+            data-testid={`star-tool-${t.id}`}
+            className={`absolute -top-0.5 -right-0.5 flex h-3 w-3 items-center justify-center rounded-full bg-[#111622] transition ${
+              isFav ? 'opacity-100 text-amber-400' : 'opacity-0 text-slate-500 hover:text-amber-300 group-hover/tool:opacity-100'
+            }`}
+          >
+            <Star className={`h-2 w-2 ${isFav ? 'fill-amber-400' : ''}`} />
+          </button>
+        )}
+      </div>
     );
   };
 
   const renderGroup = (
     key: GroupKey,
-    items: ToolDef[],
+    items: DrawingToolDef[],
     groupLabel: string,
     activeClass: string,
     idleClass: string,
@@ -180,14 +179,14 @@ export function DrawingToolbar() {
     const Icon = cur.icon;
     const groupActive = items.some((t) => t.id === activeTool);
     return (
-      <div className="relative" key={key}>
+      <div className="relative shrink-0" key={key}>
         <button
           type="button"
           disabled={!ready}
           onClick={() => handleSelectTool(cur.id)}
           onContextMenu={(e) => {
             e.preventDefault();
-            setOpenMenu((m) => (m === key ? null : key));
+            openGroupMenu(key, e.currentTarget);
           }}
           title={`${cur.label}（点右下角展开${groupLabel}菜单）`}
           aria-label={groupLabel}
@@ -204,7 +203,7 @@ export function DrawingToolbar() {
           disabled={!ready}
           onClick={(e) => {
             e.stopPropagation();
-            setOpenMenu((m) => (m === key ? null : key));
+            openGroupMenu(key, e.currentTarget.parentElement ?? e.currentTarget);
           }}
           title={`展开${groupLabel}菜单`}
           aria-label={`展开${groupLabel}菜单`}
@@ -213,145 +212,243 @@ export function DrawingToolbar() {
         >
           ▸
         </button>
-
-        {openMenu === key && (
-          <div
-            data-testid={`draw-group-${key}-menu`}
-            className="absolute top-0 left-9 z-40 w-44 rounded-md border border-slate-700 bg-[#121826] p-1 shadow-2xl"
-          >
-            {items.map((item) => {
-              const ItemIcon = item.icon;
-              const isCur = item.id === cur.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`draw-menu-${item.id}`}
-                  onClick={() => handleSelectTool(item.id)}
-                  className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] transition ${
-                    isCur
-                      ? 'bg-sky-500/20 text-sky-200'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <ItemIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{item.shortLabel ?? item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
     );
   };
 
+  const openItems =
+    openMenu?.key === 'fib'
+      ? FIB_GROUP
+      : openMenu?.key === 'harmonic'
+        ? HARMONIC_GROUP
+        : openMenu?.key === 'volume'
+          ? VOLUME_GROUP
+          : openMenu?.key === 'annot'
+            ? ANNOT_GROUP
+            : null;
+
+  const isSelectedLocked = Boolean(selectedOverlay?.locked);
+
   return (
-    <div
-      ref={toolbarRef}
-      data-testid="drawing-toolbar"
-      className="relative z-30 flex w-10 shrink-0 flex-col items-center gap-0.5 border-r border-slate-800/90 bg-[#111622] py-1.5 text-slate-400"
-    >
-      {BASIC_TOOLS.map(renderToolBtn)}
+    <>
+      <div
+        ref={toolbarRef}
+        data-testid="drawing-toolbar"
+        className="relative z-30 flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-slate-800/90 bg-[#111622] py-1.5 text-slate-400 [scrollbar-width:none]"
+      >
+        {BASIC_TOOLS.map(renderToolBtn)}
 
-      <div className="my-1 h-px w-6 shrink-0 bg-slate-800" />
+        <div className="my-0.5 h-px w-6 shrink-0 bg-slate-800" />
 
-      {renderGroup(
-        'fib',
-        FIB_GROUP,
-        '斐波那契工具组',
-        'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60',
-        'hover:bg-slate-800/90 hover:text-slate-100',
-      )}
-      {renderGroup(
-        'harmonic',
-        HARMONIC_GROUP,
-        '谐波形态工具组',
-        'bg-violet-500/25 text-violet-300 ring-1 ring-violet-500/60',
-        'text-violet-300/80 hover:bg-slate-800/90 hover:text-violet-200',
-      )}
-      {renderGroup(
-        'volume',
-        VOLUME_GROUP,
-        '量价工具组',
-        'bg-amber-500/25 text-amber-300 ring-1 ring-amber-500/60',
-        'text-amber-300/80 hover:bg-slate-800/90 hover:text-amber-200',
-      )}
-      {renderGroup(
-        'annot',
-        ANNOT_GROUP,
-        '标注/推演工具组',
-        'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/60',
-        'text-slate-300 hover:bg-slate-800/90 hover:text-white',
-      )}
+        {renderGroup(
+          'fib',
+          FIB_GROUP,
+          '斐波那契工具组',
+          'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60',
+          'hover:bg-slate-800/90 hover:text-slate-100',
+        )}
+        {renderGroup(
+          'harmonic',
+          HARMONIC_GROUP,
+          '谐波形态工具组',
+          'bg-violet-500/25 text-violet-300 ring-1 ring-violet-500/60',
+          'text-violet-300/80 hover:bg-slate-800/90 hover:text-violet-200',
+        )}
+        {renderGroup(
+          'volume',
+          VOLUME_GROUP,
+          '量价工具组',
+          'bg-amber-500/25 text-amber-300 ring-1 ring-amber-500/60',
+          'text-amber-300/80 hover:bg-slate-800/90 hover:text-amber-200',
+        )}
+        {renderGroup(
+          'annot',
+          ANNOT_GROUP,
+          '标注/推演工具组',
+          'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/60',
+          'text-slate-300 hover:bg-slate-800/90 hover:text-white',
+        )}
 
-      <div className="my-1 h-px w-6 shrink-0 bg-slate-800" />
+        <div className="my-0.5 h-px w-6 shrink-0 bg-slate-800" />
 
-      {TRADE_TOOLS.map(renderToolBtn)}
+        {TRADE_TOOLS.map(renderToolBtn)}
 
-      <div className="my-1 h-px w-6 shrink-0 bg-slate-800" />
+        <div className="my-0.5 h-px w-6 shrink-0 bg-slate-800" />
 
-      {/* 3-state OHLC Magnet snap toggle: off -> weak -> strong */}
-      <button
-        type="button"
-        disabled={!ready}
-        onClick={cycleMagnet}
-        title={MAGNET_TITLE[magnetMode]}
-        aria-label="磁吸模式"
-        data-testid="draw-tool-magnet"
-        data-magnet-mode={magnetMode}
-        data-active={magnetMode !== 'off' ? 'true' : 'false'}
-        className={`relative flex h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-40 ${
-          magnetMode === 'strong'
-            ? 'bg-amber-500 text-slate-950 ring-1 ring-amber-300'
-            : magnetMode === 'weak'
-              ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/60'
+        {/* Stay in Drawing Mode toggle */}
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={() => setStayInDrawingMode(!stayInDrawingMode)}
+          title={stayInDrawingMode ? '连续绘图模式：已开启（点击关闭）' : '连续绘图模式：关闭（画完自动保持当前工具）'}
+          aria-label="连续绘图模式"
+          data-testid="draw-tool-stay"
+          data-active={stayInDrawingMode ? 'true' : 'false'}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition disabled:opacity-40 ${
+            stayInDrawingMode
+              ? 'bg-sky-500/25 text-sky-300 ring-1 ring-sky-500/60'
               : 'hover:bg-slate-800/90 hover:text-slate-100'
-        }`}
-      >
-        <Magnet className="h-3.5 w-3.5" />
-        {magnetMode !== 'off' && (
-          <span className="pointer-events-none absolute -right-0.5 -bottom-0.5 rounded bg-slate-950 px-0.5 text-[7px] font-bold leading-tight text-amber-300">
-            {magnetMode === 'strong' ? '强' : '弱'}
-          </span>
-        )}
-      </button>
+          }`}
+        >
+          <Repeat2 className="h-3.5 w-3.5" />
+        </button>
 
-      {/* Delete selected */}
-      <button
-        type="button"
-        disabled={!ready || !selectedId}
-        onClick={() => getController()?.deleteSelectedUserOverlay()}
-        title="删除选中的画线 (Delete)"
-        aria-label="删除选中画线"
-        data-testid="draw-tool-delete"
-        className="flex h-7 w-7 items-center justify-center rounded-md transition hover:bg-rose-500/20 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-30"
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-      </button>
+        {/* 3-state OHLC Magnet snap toggle: off -> weak -> strong */}
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={cycleMagnet}
+          title={MAGNET_TITLE[magnetMode]}
+          aria-label="磁吸模式"
+          data-testid="draw-tool-magnet"
+          data-magnet-mode={magnetMode}
+          data-active={magnetMode !== 'off' ? 'true' : 'false'}
+          className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition disabled:opacity-40 ${
+            magnetMode === 'strong'
+              ? 'bg-amber-500 text-slate-950 ring-1 ring-amber-300'
+              : magnetMode === 'weak'
+                ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/60'
+                : 'hover:bg-slate-800/90 hover:text-slate-100'
+          }`}
+        >
+          <Magnet className="h-3.5 w-3.5" />
+          {magnetMode !== 'off' && (
+            <span className="pointer-events-none absolute -right-0.5 -bottom-0.5 rounded bg-slate-950 px-0.5 text-[7px] font-bold leading-tight text-amber-300">
+              {magnetMode === 'strong' ? '强' : '弱'}
+            </span>
+          )}
+        </button>
 
-      {/* Clear all user drawings */}
-      <button
-        type="button"
-        disabled={!ready || userOverlayCount === 0}
-        onClick={() => {
-          getController()?.clearUserDrawings();
-          setActiveTool('pointer');
-        }}
-        title="清空当前标的所有手绘线（不影响 AI 画线）"
-        aria-label="清空手绘线"
-        data-testid="clear-user-drawings"
-        className="relative flex h-7 w-7 items-center justify-center rounded-md transition hover:bg-amber-500/20 hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-30"
-      >
-        <Eraser className="h-3.5 w-3.5" />
-        {userOverlayCount > 0 && (
-          <span
-            data-testid="user-overlay-count"
-            className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-500 px-0.5 text-[8px] font-bold text-slate-950"
-          >
-            {userOverlayCount}
-          </span>
-        )}
-      </button>
-    </div>
+        {/* Undo / Redo */}
+        <button
+          type="button"
+          disabled={!ready || !canUndo}
+          onClick={() => undoDrawings()}
+          title="撤销画线操作 (Ctrl+Z)"
+          aria-label="撤销"
+          data-testid="draw-tool-undo"
+          className="flex h-6 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          <Undo2 className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          disabled={!ready || !canRedo}
+          onClick={() => redoDrawings()}
+          title="重做画线操作 (Ctrl+Y / Ctrl+Shift+Z)"
+          aria-label="重做"
+          data-testid="draw-tool-redo"
+          className="flex h-6 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          <Redo2 className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Object Tree drawer toggle */}
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={toggleObjectTree}
+          title="打开 / 关闭对象树管理面板"
+          aria-label="对象树"
+          data-testid="draw-tool-object-tree"
+          data-active={objectTreeOpen ? 'true' : 'false'}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition disabled:opacity-40 ${
+            objectTreeOpen
+              ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-500/60'
+              : 'hover:bg-slate-800/90 hover:text-slate-100'
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Delete selected */}
+        <button
+          type="button"
+          disabled={!ready || !selectedId || isSelectedLocked}
+          onClick={() => getController()?.deleteSelectedUserOverlay()}
+          title={isSelectedLocked ? '画线已锁定，请先解锁后再删除' : '删除选中的画线 (Delete)'}
+          aria-label="删除选中画线"
+          data-testid="draw-tool-delete"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-rose-500/20 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Clear all user drawings */}
+        <button
+          type="button"
+          disabled={!ready || userOverlayCount === 0}
+          onClick={() => {
+            getController()?.clearUserDrawings();
+            setActiveTool('pointer');
+          }}
+          title="清空当前标的所有手绘线（不影响 AI 画线）"
+          aria-label="清空手绘线"
+          data-testid="clear-user-drawings"
+          className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-amber-500/20 hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          <Eraser className="h-3.5 w-3.5" />
+          {userOverlayCount > 0 && (
+            <span
+              data-testid="user-overlay-count"
+              className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-500 px-0.5 text-[8px] font-bold text-slate-950"
+            >
+              {userOverlayCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Fixed-position flyout menu so vertical scroll on toolbar never clips it */}
+      {openMenu && openItems && (
+        <div
+          data-testid={`draw-group-${openMenu.key}-menu`}
+          style={{ top: openMenu.top, left: openMenu.left }}
+          className="fixed z-50 w-48 rounded-md border border-slate-700 bg-[#121826] p-1 shadow-2xl"
+        >
+          {openItems.map((item) => {
+            const ItemIcon = item.icon;
+            const isCur = item.id === lastToolByGroup[openMenu.key];
+            const isFav = favoriteTools.includes(item.id);
+            return (
+              <div key={item.id} className="flex items-center gap-0.5 rounded hover:bg-slate-800">
+                <button
+                  type="button"
+                  data-testid={`draw-menu-${item.id}`}
+                  onClick={() => handleSelectTool(item.id)}
+                  className={`flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] transition ${
+                    isCur ? 'bg-sky-500/20 text-sky-200' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <ItemIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{item.shortLabel ?? item.label}</span>
+                  {item.shortcut && (
+                    <span className="ml-auto shrink-0 font-mono text-[9px] text-slate-500">
+                      {item.shortcut}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (item.id !== 'pointer') {
+                      toggleFavoriteTool(item.id as Exclude<DrawingToolId, 'pointer'>);
+                    }
+                  }}
+                  title={isFav ? '取消收藏' : '添加到常用收藏条'}
+                  data-testid={`star-menu-${item.id}`}
+                  className={`mr-1 shrink-0 rounded p-1 transition ${
+                    isFav ? 'text-amber-400' : 'text-slate-500 hover:text-amber-300'
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${isFav ? 'fill-amber-400' : ''}`} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </>
   );
 }

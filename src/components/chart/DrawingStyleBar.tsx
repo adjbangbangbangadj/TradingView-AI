@@ -6,6 +6,8 @@ import {
   BellRing,
   BookmarkPlus,
   ChevronDown,
+  Copy,
+  Crosshair,
   Eye,
   Lock,
   Sparkles,
@@ -106,6 +108,8 @@ export function DrawingStyleBar({
   offsetTopClass?: string;
 }) {
   const selected = useChartStore((s) => s.selectedOverlay);
+  const objectTreeOpen = useChartStore((s) => s.objectTreeOpen);
+  const setCoordinatesTargetId = useChartStore((s) => s.setCoordinatesTargetId);
   const currentTf = useMarketStore((s) => s.timeframe);
   const { getController } = useChartController();
 
@@ -240,7 +244,11 @@ export function DrawingStyleBar({
       data-testid="drawing-style-bar"
       data-overlay-name={selected.name}
       data-overlay-group={selected.groupId}
-      className={`pointer-events-auto absolute ${offsetTopClass} left-1/2 z-20 flex h-8 max-w-[98%] -translate-x-1/2 flex-nowrap items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700/90 bg-[#121826]/95 px-2 text-[11px] text-slate-200 shadow-2xl backdrop-blur`}
+      className={`pointer-events-auto absolute ${offsetTopClass} z-20 flex h-8 -translate-x-1/2 flex-nowrap items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700/90 bg-[#121826]/95 px-2 text-[11px] text-slate-200 shadow-2xl backdrop-blur ${
+        objectTreeOpen
+          ? 'left-[calc(50%-8rem)] max-w-[calc(100%-17rem)]'
+          : 'left-1/2 max-w-[98%]'
+      }`}
     >
       {isAiOverlay && (
         <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-300">
@@ -899,6 +907,30 @@ export function DrawingStyleBar({
         </button>
       )}
 
+      {/* Exact Coordinates Editor */}
+      <button
+        type="button"
+        onClick={() => setCoordinatesTargetId(selected.id)}
+        data-testid="style-open-coords"
+        title="精确坐标编辑（也可双击画线打开）"
+        className="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-sky-300"
+      >
+        <Crosshair className="h-3 w-3" />
+      </button>
+
+      {/* Clone (user drawings only) */}
+      {!isAiOverlay && (
+        <button
+          type="button"
+          onClick={() => getController()?.cloneOverlay(selected.id)}
+          data-testid="style-clone"
+          title="克隆画线 (Ctrl+D 或 Ctrl+拖拽)"
+          className="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-emerald-300"
+        >
+          <Copy className="h-3 w-3" />
+        </button>
+      )}
+
       {/* Lock / Unlock */}
       <button
         type="button"
@@ -917,10 +949,11 @@ export function DrawingStyleBar({
       {/* Delete */}
       <button
         type="button"
+        disabled={selected.locked}
         onClick={() => getController()?.deleteSelectedUserOverlay()}
         data-testid="style-delete"
-        title="删除画线 (Delete)"
-        className="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300"
+        title={selected.locked ? '画线已锁定，请先解锁后再删除' : '删除画线 (Delete)'}
+        className="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-25"
       >
         <Trash2 className="h-3 w-3" />
       </button>
