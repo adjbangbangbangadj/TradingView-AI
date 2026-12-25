@@ -14,9 +14,9 @@ import type { UpstreamRelayContext, UpstreamRelayHandle } from './types';
 
 const BINANCE_WS_BASE = (process.env.BINANCE_WS_BASE || 'wss://data-stream.binance.vision/ws').replace(/\/+$/, '');
 const OKX_WS_URL = (process.env.OKX_WS_URL || 'wss://ws.okx.com:443/ws/v5/business').trim();
+export const NO_TICK_FIRST_DATA_TIMEOUT_MS = 4500;
+export const NO_TICK_SILENCE_WATCHDOG_MS = 6000;
 const FAILOVER_TIMEOUT_MS = 2500;
-const FIRST_DATA_TIMEOUT_MS = 4500;
-const STALE_DATA_TIMEOUT_MS = 8000;
 const FALLBACK_POLL_INTERVAL_MS = 750;
 const WS_RECONNECT_INTERVAL_MS = 1500;
 const KLINE_FALLBACK_AFTER_AGG_SILENCE_MS = 2500;
@@ -327,7 +327,7 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
     }
   };
 
-  const startPooledConnection = () => {
+  const startPooledConnection = (forcedVenue?: CryptoVenue) => {
     if (closed) return;
     releasePoolHandles();
     clearWatchdog();
@@ -339,12 +339,32 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
     const pool = getSharedCryptoWsPool();
     const cached = getPreferredCryptoVenue();
 
-    // Respect explicit OKX preference; for default Binance, race Binance & OKX on cold start!
-    const venuesToStart: CryptoVenue[] = explicitOkx
-      ? ['okx']
-      : cached
-        ? [cached]
-        : ['binance', 'okx'];
+    // Respect explicit OKX preference; for default Binance, use forced failover venue,
+    // 10-min cached healthy venue, or race Binance & OKX concurrently on cold start!
+    const venuesToStart: CryptoVenue[] = forcedVenue
+      ? [forcedVenue]
+      : explicitOkx
+        ? ['okx']
+        : cached
+          ? [cached]
+          : ['binance', 'okx'];
+
+    const evictAndFailover = (stalledVenue: CryptoVenue) => {
+      if (closed) return;
+      releasePoolHandles();
+      invalidatePreferredCryptoVenue(stalledVenue);
+      pool.evictVenue(stalledVenue);
+      winnerVenue = null;
+      announced = false;
+      startFallbackPoll();
+      const alt: CryptoVenue = stalledVenue === 'okx' ? 'binance' : 'okx';
+      // Immediate failover to the alternate exchange (including if explicit OKX went zombie!)
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      startPooledConnection(alt);
+    };
 
     const attachVenue = (venue: CryptoVenue) => {
       let handleRef: PoolSubscriptionHandle | null = null;
@@ -357,8 +377,8 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
           onFrame: (payload) => handleVenuePayload(venue, payload, Boolean(handleRef?.reused)),
           onError: () => {
             if (closed) return;
-            if (explicitOkx) {
-              // Keep explicit OKX selection isolated to OKX snapshots during reconnect
+            if (explicitOkx && !forcedVenue) {
+              // Keep explicit OKX selection isolated to OKX snapshots on immediate protocol error
               invalidatePreferredCryptoVenue('okx');
               announced = false;
               startFallbackPoll();
@@ -370,20 +390,8 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
               }
               return;
             }
-            if (winnerVenue === venue) {
-              invalidatePreferredCryptoVenue(venue);
-              const alt: CryptoVenue = venue === 'binance' ? 'okx' : 'binance';
-              releasePoolHandles();
-              winnerVenue = null;
-              announced = false;
-              startFallbackPoll();
-              attachVenue(alt);
-            } else if (venuesToStart.length === 1 && !announced) {
-              invalidatePreferredCryptoVenue(venue);
-              const alt: CryptoVenue = venue === 'binance' ? 'okx' : 'binance';
-              if (!activeHandles.some((h) => h.venue === alt)) {
-                attachVenue(alt);
-              }
+            if (winnerVenue === venue || (venuesToStart.length === 1 && !announced)) {
+              evictAndFailover(venue);
             }
           },
         },
@@ -398,10 +406,19 @@ export function startCryptoRelay({ params, signal, emit }: UpstreamRelayContext)
     watchdogTimer = setInterval(() => {
       if (closed) return;
       const ref = lastValidTickAt || openedAt;
-      const timeout = lastValidTickAt ? STALE_DATA_TIMEOUT_MS : FIRST_DATA_TIMEOUT_MS;
+      const timeout = lastValidTickAt ? NO_TICK_SILENCE_WATCHDOG_MS : NO_TICK_FIRST_DATA_TIMEOUT_MS;
       if (Date.now() - ref > timeout) {
-        if (winnerVenue) invalidatePreferredCryptoVenue(winnerVenue);
+        const stalled: CryptoVenue | null =
+          winnerVenue ?? (venuesToStart.length === 1 ? venuesToStart[0]! : null);
+        if (stalled) {
+          evictAndFailover(stalled);
+          return;
+        }
+        // Both concurrent racers stayed silent: evict both pooled sockets & retry fresh
         releasePoolHandles();
+        invalidatePreferredCryptoVenue();
+        pool.evictVenue('binance');
+        pool.evictVenue('okx');
         announced = false;
         winnerVenue = null;
         startFallbackPoll();

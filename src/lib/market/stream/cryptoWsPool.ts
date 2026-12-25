@@ -17,8 +17,10 @@ export type CryptoVenue = 'binance' | 'okx';
 
 export const PREFERRED_VENUE_TTL_MS = 10 * 60_000;
 export const POOL_IDLE_CLOSE_MS = 60_000;
+export const POOL_SOCKET_SILENCE_MS = 20_000;
+const CHANNEL_RESUBSCRIBE_STALE_MS = 5_000;
 const RECONNECT_DELAY_MS = 1500;
-const OKX_PING_INTERVAL_MS = 20_000;
+const OKX_PING_INTERVAL_MS = 15_000;
 
 const BINANCE_MULTIPLEX_URL = (
   process.env.BINANCE_STREAM_URL ||
@@ -71,6 +73,7 @@ interface ChannelEntry {
   okxArgs?: Array<{ channel: string; instId: string }>;
   handlers: Set<PoolFrameHandler>;
   activeOnSocket: boolean;
+  lastFrameAt: number;
 }
 
 export type WsFactory = (url: string) => ServerWebSocketLike;
@@ -80,8 +83,10 @@ class VenueConnection {
   private isOpen = false;
   private channels = new Map<string, ChannelEntry>();
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private silenceTimer: ReturnType<typeof setInterval> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastMessageAt = 0;
   private subIdSeq = 1;
   private manuallyClosed = false;
 
@@ -108,7 +113,9 @@ class VenueConnection {
     handler: PoolFrameHandler,
   ): PoolSubscriptionHandle {
     this.clearIdleTimer();
-    const reused = this.ws !== null && (this.isOpen || this.ws.readyState === 0 || this.ws.readyState === 1);
+    const socketDead =
+      this.ws === null || this.ws.readyState === 2 || this.ws.readyState === 3;
+    const reused = !socketDead && (this.isOpen || this.ws!.readyState === 0 || this.ws!.readyState === 1);
 
     let entry = this.channels.get(channelKey);
     if (!entry) {
@@ -117,14 +124,20 @@ class VenueConnection {
         okxArgs: spec.okxArgs,
         handlers: new Set(),
         activeOnSocket: false,
+        lastFrameAt: 0,
       };
       this.channels.set(channelKey, entry);
     }
     entry.handlers.add(handler);
 
-    if (!this.ws) {
+    const channelStale =
+      entry.activeOnSocket &&
+      entry.lastFrameAt > 0 &&
+      Date.now() - entry.lastFrameAt > CHANNEL_RESUBSCRIBE_STALE_MS;
+
+    if (socketDead) {
       this.openSocket();
-    } else if (this.isOpen && !entry.activeOnSocket) {
+    } else if (this.isOpen && (!entry.activeOnSocket || channelStale)) {
       this.sendSubscribe(entry);
     }
 
@@ -152,6 +165,23 @@ class VenueConnection {
     if (this.manuallyClosed || this.activeSubscriberCount === 0) return;
     this.dropSocket();
     this.openSocket();
+  }
+
+  /**
+   * Immediately evict & close a zombie/silent pooled socket and clear its
+   * 10-minute Happy Eyeballs preferred-venue cache. If other active subscribers
+   * remain on this venue, re-opens a fresh socket cleanly.
+   */
+  evict(): void {
+    invalidatePreferredCryptoVenue(this.venue);
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.dropSocket();
+    if (!this.manuallyClosed && this.activeSubscriberCount > 0) {
+      this.openSocket();
+    }
   }
 
   dispose(): void {
@@ -183,6 +213,8 @@ class VenueConnection {
     this.isOpen = false;
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
+    if (this.silenceTimer) clearInterval(this.silenceTimer);
+    this.silenceTimer = null;
     for (const ch of this.channels.values()) ch.activeOnSocket = false;
     if (!this.ws) return;
     const old = this.ws;
@@ -210,6 +242,7 @@ class VenueConnection {
     socket.addEventListener('open', () => {
       if (this.ws !== socket) return;
       this.isOpen = true;
+      this.lastMessageAt = Date.now();
       for (const ch of this.channels.values()) {
         if (ch.handlers.size > 0 && !ch.activeOnSocket) {
           this.sendSubscribe(ch);
@@ -225,10 +258,21 @@ class VenueConnection {
           }
         }, OKX_PING_INTERVAL_MS);
       }
+      this.silenceTimer = setInterval(() => {
+        if (this.ws !== socket || !this.isOpen) return;
+        if (this.activeSubscriberCount === 0) return;
+        if (Date.now() - this.lastMessageAt > POOL_SOCKET_SILENCE_MS) {
+          invalidatePreferredCryptoVenue(this.venue);
+          this.notifyErrors();
+          this.forceReconnect();
+        }
+      }, 5_000);
     });
 
     socket.addEventListener('message', (ev) => {
       if (this.ws !== socket) return;
+      const now = Date.now();
+      this.lastMessageAt = now;
       const text = String(ev.data ?? '');
       if (text === 'pong') return;
       let parsed: unknown;
@@ -251,6 +295,7 @@ class VenueConnection {
         const key = `${arg.channel}:${arg.instId}`;
         const entry = this.channels.get(key);
         if (!entry) return;
+        entry.lastFrameAt = now;
         for (const h of Array.from(entry.handlers)) {
           h.onFrame(frame, true);
         }
@@ -263,6 +308,7 @@ class VenueConnection {
         const payload = frame.data as Record<string, unknown>;
         for (const entry of this.channels.values()) {
           if (entry.streamKeys.includes(streamName)) {
+            entry.lastFrameAt = now;
             for (const h of Array.from(entry.handlers)) {
               h.onFrame(payload, true);
             }
@@ -393,6 +439,11 @@ export class CryptoWsPool {
   /** Force immediate socket replacement for a venue (used on explicit protocol error). */
   reconnectVenue(venue: CryptoVenue): void {
     this.venues[venue].forceReconnect();
+  }
+
+  /** Destroy & evict a silent/zombie pooled socket and clear its 10-min TTL preference. */
+  evictVenue(venue: CryptoVenue): void {
+    this.venues[venue].evict();
   }
 
   disposeAll(): void {

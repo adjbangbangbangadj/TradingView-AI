@@ -5,7 +5,12 @@ import type { UpstreamRelayContext, UpstreamRelayHandle, StreamStatusState } fro
 
 const POLL_MS = 50;
 const STALE_MS = 30_000;
+const BROKER_HALT_STALE_MS = 5 * 60_000;
 const CLOSED_POLL_MS = 10_000;
+
+function is24x7Mt5Crypto(symbol: string): boolean {
+  return /^(BTC|ETH|SOL|XRP|LTC|DOGE|ADA|BNB|AVAX|DOT)/i.test(symbol.trim());
+}
 
 export function startMt5Relay(
   { params, signal, emit }: UpstreamRelayContext, read = readMt5,
@@ -33,7 +38,12 @@ export function startMt5Relay(
     try {
       const from = previous?.timestamp ?? params.lastBarTime;
       const count = failures || (!previous && from) ? 500 : 2;
-      const { bars, tickTime, mode } = await read(symbol, timeframe, count, controller.signal);
+      const { bars, tickTime, mode, tradeDisabled, terminalLive } = await read(
+        symbol,
+        timeframe,
+        count,
+        controller.signal,
+      );
       if (controller.signal.aborted) return;
       const now = Date.now();
       const latest = bars.at(-1)!;
@@ -42,14 +52,25 @@ export function startMt5Relay(
       failures = 0;
       if (now - tickTime > STALE_MS) {
         const pause = mt5Break(symbol, now);
-        // Only infer a break when the terminal supplied a recent closing quote.
-        if (pause && tickTime >= pause.closedAt - 60 * 60_000) {
-          const lastQuote = new Date(tickTime).toLocaleString('zh-CN', {
-            timeZone: 'Asia/Shanghai', hour12: false,
-          });
-          const reason = pause.weekend ? '周末休市' : '日间维护';
+        const earlyCloseToleranceMs = pause?.holiday ? 6 * 60 * 60_000 : 60 * 60_000;
+        const lastQuote = new Date(tickTime).toLocaleString('zh-CN', {
+          timeZone: 'Asia/Shanghai',
+          hour12: false,
+        });
+        // 1. Known scheduled weekend / daily maintenance / holiday break
+        if (pause && tickTime >= pause.closedAt - earlyCloseToleranceMs) {
+          const reason = pause.holiday ?? (pause.weekend ? '周末休市' : '日间维护');
           status('market_closed', symbol + ' · MT5 已连接，' + reason + ' · 最后报价 ' + lastQuote + '（北京时间）');
-          delay = Math.min(CLOSED_POLL_MS, pause.openAt - now);
+          delay = Math.min(CLOSED_POLL_MS, Math.max(500, pause.openAt - now));
+        } else if (
+          // 2. Broker explicitly disabled trading for this symbol OR terminal is verified live
+          //    on 24/7 quotes while this non-crypto symbol has been quiet for >5 minutes
+          !is24x7Mt5Crypto(symbol) &&
+          (tradeDisabled === true || (terminalLive === true && now - tickTime > BROKER_HALT_STALE_MS))
+        ) {
+          const reason = tradeDisabled ? '品种休市/暂停交易' : '节假日或非交易时段休市';
+          status('market_closed', symbol + ' · MT5 已连接，' + reason + ' · 最后报价 ' + lastQuote + '（北京时间）');
+          delay = CLOSED_POLL_MS;
         } else {
           status('reconnecting', 'MT5 超过 30 秒未收到新报价，请检查交易时段和终端连接');
           delay = 500;

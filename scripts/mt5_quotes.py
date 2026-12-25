@@ -20,25 +20,62 @@ terminal = os.getenv("MT5_TERMINAL")
 offset = None
 
 
+LIVE_REFERENCE_SYMBOLS = ("BTCUSD.c", "BTCUSD", "ETHUSD.c", "ETHUSD", "EURUSD", "USDJPY")
+
+
+def _probe_reference_ticks(primary_tick):
+    seen = []
+    if primary_tick:
+        seen.append(primary_tick)
+    for sym in LIVE_REFERENCE_SYMBOLS:
+        q = mt.symbol_info_tick(sym)
+        if q and getattr(q, "time_msc", 0):
+            seen.append(q)
+    return seen
+
+
 def clock_offset(tick):
     # Some brokers encode server wall time as epoch seconds. Calibrate once
-    # from a live quote, never from an old weekend candle.
+    # from a live quote (within 5 minutes of wall clock, unambiguously 1h-quantized),
+    # never from an old weekend/holiday candle.
     global offset
     if offset is not None:
         return offset
     if "MT5_OFFSET_MINUTES" in os.environ:
         offset = int(os.environ["MT5_OFFSET_MINUTES"]) * 60
         return offset
-    candidates = [tick] + [mt.symbol_info_tick(s) for s in ("EURUSD", "USDJPY", "BTCUSD.c")]
+    now = time.time()
+    candidates = _probe_reference_ticks(tick)
     for quote in candidates:
-        if not quote:
-            continue
-        delta = quote.time_msc / 1000 - time.time()
+        delta = quote.time_msc / 1000 - now
         nearest = round(delta / 3600) * 3600
-        if abs(nearest) <= 14 * 3600 and -20 <= delta - nearest <= 3:
+        if abs(nearest) <= 14 * 3600 and -300 <= delta - nearest <= 15:
+            offset = nearest
+            return offset
+    # Fallback: scan visible Market Watch symbols in case broker uses custom 24/7 crypto suffix
+    for s in (mt.symbols_get() or ())[:40]:
+        if not getattr(s, "visible", False):
+            continue
+        q = mt.symbol_info_tick(s.name)
+        if not q or not getattr(q, "time_msc", 0):
+            continue
+        delta = q.time_msc / 1000 - now
+        nearest = round(delta / 3600) * 3600
+        if abs(nearest) <= 14 * 3600 and -300 <= delta - nearest <= 15:
             offset = nearest
             return offset
     raise ValueError("clock")
+
+
+def is_terminal_receiving_live_quotes(shift):
+    now_ms = time.time() * 1000
+    for sym in ("BTCUSD.c", "BTCUSD", "ETHUSD.c", "ETHUSD"):
+        q = mt.symbol_info_tick(sym)
+        if q and getattr(q, "time_msc", 0):
+            adjusted = int(q.time_msc) - shift * 1000
+            if -5000 <= now_ms - adjusted <= 120_000:
+                return True
+    return False
 
 
 def read_quotes(req):
@@ -80,8 +117,17 @@ def read_quotes(req):
             raise ValueError("data")
         bars.append(dict(timestamp=t, open=o, high=h, low=low, close=c,
                          volume=int(r["tick_volume"])))
-    return dict(bars=bars, tickTime=int(tick.time_msc) - shift * 1000,
-                mode="Last" if spec.chart_mode else "Bid", digits=spec.digits)
+    tick_ms = int(tick.time_msc) - shift * 1000
+    trade_disabled = getattr(spec, "trade_mode", None) == getattr(mt, "SYMBOL_TRADE_MODE_DISABLED", 0)
+    term_live = True if (time.time() * 1000 - tick_ms <= 30_000) else is_terminal_receiving_live_quotes(shift)
+    return dict(
+        bars=bars,
+        tickTime=tick_ms,
+        mode="Last" if spec.chart_mode else "Bid",
+        digits=spec.digits,
+        tradeDisabled=bool(trade_disabled),
+        terminalLive=bool(term_live),
+    )
 
 
 if __name__ == "__main__":

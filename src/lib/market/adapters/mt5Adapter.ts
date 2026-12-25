@@ -17,6 +17,8 @@ export interface Mt5Snapshot {
   tickTime: number;
   mode: 'Bid' | 'Last';
   digits: number;
+  tradeDisabled?: boolean;
+  terminalLive?: boolean;
 }
 
 function failure(code: string) {

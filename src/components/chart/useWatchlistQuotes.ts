@@ -51,9 +51,13 @@ export function useWatchlistQuotes(container: RefObject<HTMLDivElement | null>, 
         pending.add(key);
         const src = useDataSourceStore.getState().getSourceForMarket(market);
         void loadPreview({ ...src, market, symbol, signal: AbortSignal.any([signal, AbortSignal.timeout(8500)]) })
+          .catch(() => null)
           .then(snapshot => {
             if (signal.aborted) return;
             setCache(old => ({ ...old, [version + ':' + key]: snapshot }));
+          })
+          .finally(() => {
+            if (signal.aborted) return;
             due.set(key, Date.now() + 15000);
             pending.delete(key);
             update();

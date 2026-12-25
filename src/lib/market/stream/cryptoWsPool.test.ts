@@ -4,6 +4,7 @@ import {
   getPreferredCryptoVenue,
   invalidatePreferredCryptoVenue,
   POOL_IDLE_CLOSE_MS,
+  POOL_SOCKET_SILENCE_MS,
   PREFERRED_VENUE_TTL_MS,
   recordPreferredCryptoVenue,
 } from './cryptoWsPool';
@@ -164,6 +165,36 @@ describe('CryptoWsPool multiplexing & idle reaping', () => {
     sockets[0]!.emit('message', { data: JSON.stringify({ event: 'error', msg: 'boom' }) });
     expect(onError).toHaveBeenCalledTimes(1);
     expect(getPreferredCryptoVenue()).toBeNull();
+
+    sub.unsubscribe();
+    pool.disposeAll();
+  });
+
+  it('replaces zombie pooled socket on prolonged message silence and clears preferred venue cache', () => {
+    recordPreferredCryptoVenue('okx', Date.now());
+    const sockets: FakeSocket[] = [];
+    const pool = new CryptoWsPool((url) => {
+      const s = new FakeSocket(url);
+      sockets.push(s);
+      return s;
+    });
+
+    const onError = vi.fn();
+    const sub = pool.subscribe(
+      'okx',
+      'BTCUSDT',
+      '15m',
+      { useAggTrade: false, isComposite2m: false },
+      { onFrame: vi.fn(), onError },
+    );
+    sockets[0]!.open();
+
+    // Advance past socket silence budget without any message or pong
+    vi.advanceTimersByTime(POOL_SOCKET_SILENCE_MS + 6_000);
+    expect(sockets[0]!.closed).toBe(true);
+    expect(getPreferredCryptoVenue()).toBeNull();
+    expect(onError).toHaveBeenCalled();
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
 
     sub.unsubscribe();
     pool.disposeAll();

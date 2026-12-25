@@ -100,6 +100,65 @@ describe('MT5 terminal snapshots', () => {
     ac.abort();
     expect(events.filter(e => e.type === 'status')).toMatchObject([{ state: 'reconnecting' }]);
   });
+
+  it('marks Christmas Eve early-close quotes and broker tradeDisabled symbols as market_closed instead of reconnecting', async () => {
+    vi.useFakeTimers();
+    // Dec 24 2026 18:44:59Z (13:44:59 NY CME early close) observed on Dec 25 2026 07:55Z
+    const xmasEveClose = Date.parse('2026-12-24T18:44:59Z');
+    const xmasDayNow = Date.parse('2026-12-25T07:55:00Z');
+    vi.setSystemTime(xmasDayNow);
+
+    const xauEvents: MarketStreamEvent[] = [];
+    const ac1 = new AbortController();
+    startMt5Relay(
+      {
+        params: { ...params, symbol: 'XAUUSD.c', lastBarTime: xmasEveClose - 900_000 },
+        signal: ac1.signal,
+        emit: (e) => xauEvents.push(e),
+      },
+      vi.fn().mockResolvedValue({
+        bars: [{ ...bar, timestamp: xmasEveClose - 900_000 }],
+        tickTime: xmasEveClose,
+        mode: 'Bid',
+        digits: 2,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(60);
+    ac1.abort();
+    expect(xauEvents.find((e) => e.type === 'status')).toMatchObject({
+      type: 'status',
+      state: 'market_closed',
+      provider: 'mt5',
+      message: expect.stringContaining('圣诞节休市'),
+    });
+
+    // Unscheduled broker halt (`tradeDisabled: true`) on a custom non-crypto symbol also reports market_closed
+    const normalWed = Date.parse('2026-11-26T19:30:00Z'); // US Thanksgiving early close
+    vi.setSystemTime(normalWed);
+    const customEvents: MarketStreamEvent[] = [];
+    const ac2 = new AbortController();
+    startMt5Relay(
+      {
+        params: { ...params, symbol: 'NAS100', lastBarTime: normalWed - 3600_000 },
+        signal: ac2.signal,
+        emit: (e) => customEvents.push(e),
+      },
+      vi.fn().mockResolvedValue({
+        bars: [{ ...bar, timestamp: normalWed - 3600_000 }],
+        tickTime: normalWed - 3600_000,
+        mode: 'Bid',
+        digits: 2,
+        tradeDisabled: true,
+        terminalLive: true,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(60);
+    ac2.abort();
+    expect(customEvents.find((e) => e.type === 'status')).toMatchObject({
+      type: 'status',
+      state: 'market_closed',
+    });
+  });
   it('keeps the current price when clicking the already active symbol or timeframe', () => {
     const old = useMarketStore.getState();
     try {

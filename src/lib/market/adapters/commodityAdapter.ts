@@ -310,7 +310,7 @@ export const commodityAdapter: MarketAdapter = {
         { headers: EM_HEADERS },
         {
           attempts: canUseTrends ? 2 : 4,
-          timeoutMs: canUseTrends ? 950 : 5000,
+          timeoutMs: canUseTrends ? 2400 : 5000,
           fallbackUrls: [
             `https://82.push2his.eastmoney.com${path}`,
             `https://33.push2his.eastmoney.com${path}`,

@@ -91,15 +91,24 @@ export class MarketSseClient {
           if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
           const jsonStr = line.slice(5).trim();
           if (!jsonStr) continue;
+          let event: MarketStreamEvent;
           try {
-            const event = JSON.parse(jsonStr) as MarketStreamEvent;
-            if (this.closed || ac.signal.aborted) return;
-            if (event.type === 'tick' && event.market === 'mt5' && event.barTimestamp) {
-              this.opts.params.lastBarTime = event.barTimestamp;
-            }
-            this.opts.onEvent(event);
+            event = JSON.parse(jsonStr) as MarketStreamEvent;
           } catch {
-            /* ignore malformed line */
+            /* ignore malformed JSON line */
+            continue;
+          }
+          if (this.closed || ac.signal.aborted) return;
+          if (event.type === 'tick' && event.market === 'mt5' && event.barTimestamp) {
+            this.opts.params.lastBarTime = event.barTimestamp;
+          }
+          try {
+            this.opts.onEvent(event);
+          } catch (err) {
+            console.error(
+              `[MarketSseClient] onEvent callback threw (event.type=${String(event.type)}):`,
+              err,
+            );
           }
         }
       }

@@ -15,6 +15,14 @@ describe('regular session countdown', () => {
     ['mt5', 'USDJPY', '2026-10-31T12:00Z', '2026-11-01T22:01Z'],
     ['mt5', 'XAUUSD.c', '2026-12-21T21:58Z', '2026-12-21T23:01Z'],
     ['mt5', 'EURUSD', '2026-12-21T21:59Z', '2026-12-21T22:01Z'],
+    // Christmas Eve 13:45 NY early close -> Christmas Day Fri Dec 25 -> Sunday Dec 27 reopen
+    ['mt5', 'XAUUSD.c', '2026-12-25T07:55Z', '2026-12-27T23:01Z'],
+    ['mt5', 'USOUSD.c', '2026-12-24T19:00Z', '2026-12-27T23:00Z'],
+    ['mt5', 'EURUSD', '2026-12-25T07:55Z', '2026-12-27T22:01Z'],
+    // New Year's Day Fri Jan 1 2027 -> Sunday Jan 3 2027 reopen
+    ['mt5', 'XAUUSD.c', '2027-01-01T10:00Z', '2027-01-03T23:01Z'],
+    // Good Friday Apr 3 2026 -> Sunday Apr 5 2026 reopen (EDT = UTC-4 -> 18:01 EDT = 22:01Z)
+    ['mt5', 'XAUUSD.c', '2026-04-03T15:00Z', '2026-04-05T22:01Z'],
     ['cn_a_share', '600519', '2026-12-21T04:00Z', '2026-12-21T05:00Z'],
     ['cn_a_share', '600519', '2026-12-19T06:00Z', '2026-12-21T01:15Z'],
     ['index_futures', 'IF', '2026-12-19T06:00Z', '2026-12-21T01:30Z'],

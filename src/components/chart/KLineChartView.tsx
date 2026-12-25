@@ -315,15 +315,38 @@ export function KLineChartView({
       }
     };
 
+    const isValidCandleBar = (bar: Candle): boolean =>
+      Number.isFinite(bar.timestamp) &&
+      bar.timestamp > 0 &&
+      Number.isFinite(bar.open) &&
+      bar.open > 0 &&
+      Number.isFinite(bar.high) &&
+      bar.high > 0 &&
+      Number.isFinite(bar.low) &&
+      bar.low > 0 &&
+      Number.isFinite(bar.close) &&
+      bar.close > 0 &&
+      bar.high >= Math.max(bar.open, bar.close) &&
+      bar.low <= Math.min(bar.open, bar.close) &&
+      Number.isFinite(bar.volume) &&
+      bar.volume >= 0;
+
     const scheduleCanvasBar = (bar: Candle) => {
+      if (!isValidCandleBar(bar)) return;
       pendingCanvasBarRef.current = bar;
       if (rafIdRef.current !== null) return;
       rafIdRef.current = window.requestAnimationFrame(() => {
+        // Clear rafIdRef FIRST so an unexpected render error can NEVER permanently wedge future frames
         rafIdRef.current = null;
         const latest = pendingCanvasBarRef.current;
         pendingCanvasBarRef.current = null;
-        if (latest && canvasCallbackRef.current) {
+        if (!latest || !canvasCallbackRef.current || !isValidCandleBar(latest)) return;
+        const tailTs = chartRef.current?.getDataList().at(-1)?.timestamp ?? 0;
+        if (tailTs > 0 && latest.timestamp < tailTs) return;
+        try {
           canvasCallbackRef.current(toKLineData(latest));
+        } catch (err) {
+          console.error('[KLineChartView] Failed to push incremental rAF candle update:', err);
         }
       });
     };
@@ -602,7 +625,15 @@ export function KLineChartView({
 
         try {
           if (type === 'init' || type === 'update') {
-            useMarketStore.setState({ errorMessage: null, connStatus: 'connecting', streamMessage: null });
+            useMarketStore.setState({
+              errorMessage: null,
+              connStatus: 'connecting',
+              streamProvider: null,
+              streamMessage: null,
+              streamRttMs: null,
+              streamReused: false,
+              frameIntervalMs: null,
+            });
             const request = {
               market: mkt,
               provider: src.provider,
@@ -701,8 +732,10 @@ export function KLineChartView({
           }
         } catch (e) {
           if (isStale() || signal?.aborted) return;
+          // Cleanly stop any parallel SSE stream started before history failed so earlyTickBuffer never wedges
+          stopRealtime();
           useMarketStore.getState().setErrorMessage((e as Error).message || '行情拉取失败');
-          if (mkt !== 'crypto') useMarketStore.getState().setConnStatus('delayed');
+          if (mkt !== 'crypto') useMarketStore.getState().setConnStatus('delayed', null, null);
           callback([], false);
           resolveWaiters();
         }
@@ -712,7 +745,6 @@ export function KLineChartView({
         const tf = periodToTimeframe(period);
         if (!isTimeframeSupported(mkt, tf)) return;
         const src = useDataSourceStore.getState().getSourceForMarket(mkt);
-        canvasCallbackRef.current = callback;
 
         const lastBar = chart.getDataList().at(-1);
         const seed: Candle | null = lastBar
@@ -726,8 +758,25 @@ export function KLineChartView({
             }
           : null;
 
-        // Reuse the parallel SSE session started in getBars (or start one now for MT5 / reconnect)
+        // Reuse the parallel SSE session started in getBars (or start one now for MT5 / reconnect).
+        // CRITICAL: assign `canvasCallbackRef.current` AFTER `startStreamSession`, because
+        // `forceRestart = true` (used for MT5) calls `stopRealtime()` which clears `canvasCallbackRef`!
         startStreamSession(mkt, sym, tf, src, seed, mkt === 'mt5');
+        canvasCallbackRef.current = callback;
+
+        // Ensure historyReadyRef & earlyTickBuffer are flushed if subscribeBar attaches onto an existing session
+        if (seed) {
+          historyReadyRef.current = true;
+          if (aggregatorRef.current) {
+            if (!aggregatorRef.current.getCurrentCandle()) {
+              aggregatorRef.current.reset(seed);
+            }
+            const flushed = earlyTickBufferRef.current.flushInto(aggregatorRef.current);
+            if (flushed) {
+              scheduleCanvasBar(flushed);
+            }
+          }
+        }
       },
       unsubscribeBar: () => {
         stopRealtime();

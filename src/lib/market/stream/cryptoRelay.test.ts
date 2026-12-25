@@ -1,8 +1,17 @@
 import { okxAdapter } from '../adapters/okxAdapter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as wsFactory from './wsFactory';
-import { startCryptoRelay } from './cryptoRelay';
-import { POOL_IDLE_CLOSE_MS, resetSharedCryptoWsPool } from './cryptoWsPool';
+import {
+  NO_TICK_FIRST_DATA_TIMEOUT_MS,
+  NO_TICK_SILENCE_WATCHDOG_MS,
+  startCryptoRelay,
+} from './cryptoRelay';
+import {
+  getPreferredCryptoVenue,
+  POOL_IDLE_CLOSE_MS,
+  recordPreferredCryptoVenue,
+  resetSharedCryptoWsPool,
+} from './cryptoWsPool';
 import type { MarketStreamEvent, UpstreamRelayContext } from './types';
 
 interface FakeSocket {
@@ -142,6 +151,52 @@ describe('crypto relay low-latency paths', () => {
       volumeMode: 'bar_replace',
       barTimestamp: bucket,
     });
+    handle.close();
+  });
+
+  it('evicts a silent 0-tick OKX pooled socket, clears 10-min TTL cache, and fails over immediately to Binance', async () => {
+    vi.useFakeTimers();
+    // Simulate OKX having won an earlier race and sitting in the 10-minute preferred cache
+    recordPreferredCryptoVenue('okx', Date.now());
+    expect(getPreferredCryptoVenue()).toBe('okx');
+
+    const { sockets } = mockSockets();
+    const events: MarketStreamEvent[] = [];
+    const handle = startCryptoRelay(context('binance', events));
+
+    // Starts on cached OKX socket only
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.url).toContain('okx.com');
+    sockets[0]!.fire('open');
+
+    // OKX stays open in zombie state with 0 ticks past NO_TICK_FIRST_DATA_TIMEOUT_MS
+    await vi.advanceTimersByTimeAsync(NO_TICK_FIRST_DATA_TIMEOUT_MS + 1100);
+
+    // Zombie OKX socket MUST be closed/evicted, 10-min cache cleared, and Binance opened immediately!
+    expect(sockets[0]!.closed).toBe(true);
+    expect(getPreferredCryptoVenue()).toBeNull();
+    const binanceSocket = sockets.find((s) => s.url.includes('binance.vision'));
+    expect(binanceSocket).toBeDefined();
+
+    // Binance delivers live aggTrade tick and becomes the new preferred venue
+    binanceSocket!.fire('open');
+    const now = Date.now();
+    binanceSocket!.fire('message', {
+      data: JSON.stringify({
+        stream: 'btcusdt@aggTrade',
+        data: { e: 'aggTrade', E: now, s: 'BTCUSDT', p: '48500.5', q: '0.5' },
+      }),
+    });
+    expect(getPreferredCryptoVenue()).toBe('binance');
+    expect(events.filter((e) => e.type === 'tick').at(-1)).toMatchObject({
+      price: 48500.5,
+      volumeMode: 'tick_delta',
+    });
+
+    // If Binance later goes silent for >6s (NO_TICK_SILENCE_WATCHDOG_MS), it is also evicted & fails over
+    await vi.advanceTimersByTimeAsync(NO_TICK_SILENCE_WATCHDOG_MS + 1100);
+    expect(binanceSocket!.closed).toBe(true);
+
     handle.close();
   });
 });
