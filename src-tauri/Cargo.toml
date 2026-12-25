@@ -1,6 +1,6 @@
 [package]
 name = "ai-chart-studio-desktop"
-version = "0.3.0"
+version = "0.3.1"
 description = "AI Chart Studio (BYOK) — TradingView-style AI Charting & Backtesting Desktop Workbench"
 authors = ["AI Chart Studio"]
 edition = "2021"
